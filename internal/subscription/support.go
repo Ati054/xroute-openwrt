@@ -99,20 +99,28 @@ func ParseValidated(providerID string, body []byte, maxNodes int, validate func(
 
 func catalogNode(providerID string, raw map[string]any) catalog.Node {
 	settings := make(map[string]any)
-	for _, key := range []string{"flow", "tls", "transport", "up_mbps", "down_mbps", "obfs", "method", "security", "plugin"} {
+	for _, key := range []string{"flow", "tls", "transport", "up_mbps", "down_mbps", "udp_hop", "obfs", "method", "security", "plugin", "native_outbound_sha256"} {
 		if value, exists := raw[key]; exists {
 			settings[key] = cloneJSONValue(value)
 		}
 	}
 	credentials := make(map[string]string)
-	for _, pair := range [][2]string{{"_uuid", "uuid"}, {"_password", "password"}, {"_obfs_password", "obfs_password"}} {
+	for _, pair := range [][2]string{{"_uuid", "uuid"}, {"_password", "password"}, {"_obfs_password", "obfs_password"}, {"_username", "username"}, {"_native_outbound", "native_outbound"}} {
 		if value := subscriptionText(raw[pair[0]]); value != "" {
 			credentials[pair[1]] = value
 		}
 	}
 	port, _ := raw["server_port"].(int)
+	key := subscriptionText(raw[sip008ProviderKey])
+	var providerIdentity, selectionIdentity string
+	if key != "" {
+		providerIdentity = sip008Identity(providerID, key)
+		selectionIdentity = providerIdentity[:24]
+	}
 	return catalog.Node{
-		ProviderID: providerID, Label: cleanLabel(subscriptionText(raw["label"])),
+		ProviderID: providerID, ProviderIdentity: providerIdentity,
+		CascadeExitUnsupported: settings["plugin"] != nil,
+		SelectionIdentity:      selectionIdentity, Label: cleanLabel(subscriptionText(raw["label"])),
 		Country: subscriptionText(raw["country"]), City: cleanLabel(subscriptionText(raw["city"])),
 		Protocol: subscriptionText(raw["protocol"]), Transport: subscriptionTransport(raw),
 		Server: subscriptionText(raw["server"]), Port: port, Settings: settings, Credentials: credentials,

@@ -258,8 +258,8 @@ func TestQueuedDNSDeadlineDoesNotOpenAnotherUpstream(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("queue ignored deadline")
 	}
-	if calls.Load() != 1 || s.upstreamTimeouts.Load() != 0 {
+	if calls.Load() != 1 || s.upstreamTimeouts.Load() != 0 || s.failureQueue.Load() != 0 || s.dnsFailures.Load() != 0 {
 		t.Fatal("expired queue opened or blamed an upstream exchange")
 	}
-	waitDNSStats(t, s, func(m map[string]uint64) bool { return m["queued_upstream"] == 0 && m["dns_queue_timeouts"] == 1 })
+	waitDNSStats(t, s, func(m map[string]uint64) bool { return m["queued_upstream"] == 0 && m["dns_queue_timeouts"] == 0 })
 }

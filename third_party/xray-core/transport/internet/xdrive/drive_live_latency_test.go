@@ -31,7 +31,7 @@ func livePercentileReport(t *testing.T, label string, samples []time.Duration) {
 
 func TestLiveDrivePercentiles(t *testing.T) {
 	config := liveDriveConfig(t)
-	root, err := newDriveStorage(&internet.MemoryStreamConfig{}, config)
+	root, err := newDriveStorage(context.Background(), &internet.MemoryStreamConfig{}, config)
 	if err != nil {
 		t.Fatal(err)
 	}

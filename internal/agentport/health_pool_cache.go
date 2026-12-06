@@ -73,7 +73,11 @@ func (cache *healthPoolCache) load(path string) (healthPoolSnapshot, error) {
 			return healthPoolSnapshot{}, errors.New("unsupported health pool schema")
 		}
 		if pool.Version == 5 {
-			if pool.CatalogRef == nil || pool.CatalogRef.Ref.Schema != 1 || len(pool.Outbounds) != 0 || uint64(len(pool.CatalogKeys)) != pool.CatalogRef.Ref.Count || len(pool.CatalogRuntimeKeys) != len(pool.CatalogKeys) {
+			// Startup can exclude a removed source while retaining the immutable
+			// catalog for recovery. Only the published keys may be loaded.
+			if pool.CatalogRef == nil || pool.CatalogRef.Ref.Schema != 1 || len(pool.Outbounds) != 0 ||
+				len(pool.CatalogKeys) == 0 || uint64(len(pool.CatalogKeys)) > pool.CatalogRef.Ref.Count ||
+				len(pool.CatalogRuntimeKeys) != len(pool.CatalogKeys) {
 				return healthPoolSnapshot{}, errors.New("invalid indexed health pool contract")
 			}
 			for id, digest := range pool.CatalogKeys {

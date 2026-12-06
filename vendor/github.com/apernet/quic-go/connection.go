@@ -335,7 +335,7 @@ var newConnection = func(
 		MaxUniStreamNum:                 protocol.StreamNum(s.config.MaxIncomingUniStreams),
 		MaxAckDelay:                     protocol.MaxAckDelayInclGranularity,
 		AckDelayExponent:                protocol.AckDelayExponent,
-		MaxUDPPayloadSize:               protocol.MaxPacketBufferSize,
+		MaxUDPPayloadSize:               s.config.maxUDPPayloadSize(protocol.MaxPacketBufferSize),
 		StatelessResetToken:             &statelessResetToken,
 		OriginalDestinationConnectionID: origDestConnID,
 		// For interoperability with quic-go versions before May 2023, this value must be set to a value
@@ -489,6 +489,7 @@ var newClientConnection = func(
 	if s.config.ChromeParrot {
 		chromeParrotTransportParameters(params)
 	}
+	params.MaxUDPPayloadSize = s.config.maxUDPPayloadSize(params.MaxUDPPayloadSize)
 	if s.qlogger != nil {
 		s.qlogTransportParameters(params, protocol.PerspectiveClient, false)
 	}
@@ -2474,9 +2475,11 @@ func (c *Conn) applyTransportParameters() {
 	if params.MaxUDPPayloadSize > 0 && params.MaxUDPPayloadSize < maxPacketSize {
 		maxPacketSize = params.MaxUDPPayloadSize
 	}
+	initialPacketSize := min(protocol.ByteCount(c.config.InitialPacketSize), maxPacketSize)
+	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
 	c.mtuDiscoverer = newMTUDiscoverer(
 		c.rttStats,
-		protocol.ByteCount(c.config.InitialPacketSize),
+		initialPacketSize,
 		maxPacketSize,
 		c.qlogger,
 	)
@@ -3201,6 +3204,18 @@ func (c *Conn) SetCongestionControl(cc congestion.CongestionControl) {
 // increase but the controller sees as a decrease.
 func (c *Conn) InitialPacketSize() congestion.ByteCount {
 	return congestion.ByteCount(c.config.InitialPacketSize)
+}
+
+// CurrentUDPPayloadSize is the starting UDP payload size, or the latest
+// confirmed size after path MTU discovery starts.
+func (c *Conn) CurrentUDPPayloadSize() int {
+	return int(c.maxPayloadSizeEstimate.Load()) - int(estimateMaxPayloadSize(0))
+}
+
+// Ping schedules an ack-eliciting packet without delivering application data.
+func (c *Conn) Ping() {
+	c.framer.QueueControlFrame(&wire.PingFrame{})
+	c.scheduleSending()
 }
 
 // SetRemoteAddr Replace the current remote addr with a new one

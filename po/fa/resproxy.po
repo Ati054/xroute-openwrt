@@ -13,6 +13,9 @@ msgstr "تنظیمات جدید اعمال نشد. آخرین پیکربندی �
 msgid "Package update"
 msgstr "به‌روزرسانی بسته"
 
+msgid "GitHub request limit reached. Try again later."
+msgstr "سقف درخواست‌های GitHub پر شده است. بعداً دوباره تلاش کنید."
+
 msgid "Package update failed."
 msgstr "به‌روزرسانی بسته ناموفق بود."
 
@@ -485,6 +488,12 @@ msgstr "خارج از دسترس"
 msgid "Not checked"
 msgstr "بررسی نشده"
 
+msgid "Check is stale"
+msgstr "نتیجهٔ بررسی قدیمی است"
+
+msgid "Stale reserve checks: %d"
+msgstr "بررسی‌های قدیمی برای گره‌های پشتیبان: %d"
+
 msgid "Russian services through WAN"
 msgstr "عبور سرویس‌های روسی از WAN"
 
@@ -514,6 +523,101 @@ msgstr "فهرست سرویس‌های روسی"
 
 msgid "Rule databases"
 msgstr "پایگاه‌های قواعد"
+
+msgid "Routing"
+msgstr "مسیریابی"
+
+msgid "Connections"
+msgstr "اتصال‌ها"
+
+msgid "Cascades, VPN and groups"
+msgstr "زنجیره‌ها، VPN و خروجی‌های جداگانه"
+
+msgid "Use rule default"
+msgstr "پیش‌فرض قانون"
+
+msgid "Fallback connection"
+msgstr "اتصال پشتیبان"
+
+msgid "Connection settings"
+msgstr "تنظیمات اتصال"
+
+msgid "Rename route"
+msgstr "تغییر نام مسیر"
+
+msgid "Expand route"
+msgstr "نمایش تنظیمات مسیر"
+
+msgid "Collapse route"
+msgstr "پنهان کردن تنظیمات مسیر"
+
+msgid "Done"
+msgstr "انجام شد"
+
+msgid "Delete route"
+msgstr "حذف مسیر"
+
+msgid "Egress"
+msgstr "خروجی"
+
+msgid "Traffic"
+msgstr "ترافیک"
+
+msgid "Multiple exits"
+msgstr "چند خروجی"
+
+
+msgid "Manage connections"
+msgstr "مدیریت اتصال‌ها"
+
+msgid "Route list is no longer available."
+msgstr "فهرست مسیر دیگر در دسترس نیست."
+
+
+msgid "Unnamed rule"
+msgstr "قاعدهٔ بدون نام"
+
+msgid "Rule no longer exists"
+msgstr "قاعده دیگر وجود ندارد"
+
+msgid "Unavailable group"
+msgstr "خروجی در دسترس نیست"
+
+msgid "List proxy"
+msgstr "پراکسی فهرست"
+
+msgid "No matching rules"
+msgstr "قاعدهٔ منطبقی یافت نشد"
+
+msgid "Reorder or remove"
+msgstr "تغییر ترتیب یا حذف"
+
+msgid "Add rule"
+msgstr "افزودن قاعده"
+
+msgid "Find a rule"
+msgstr "یافتن قاعده"
+
+
+msgid "Manage rules"
+msgstr "مدیریت قواعد"
+
+msgid "Advanced settings"
+msgstr "تنظیمات پیشرفته"
+
+msgid "Operating mode"
+msgstr "حالت کار"
+
+msgid "Proxy"
+msgstr "پراکسی"
+
+msgid "Add route list"
+msgstr "افزودن فهرست مسیر"
+
+msgid "Add custom rule"
+msgstr "افزودن قاعدهٔ سفارشی"
+
+
 
 msgid "Updates of selected rules"
 msgstr "به‌روزرسانی قواعد انتخاب‌شده"
@@ -836,8 +940,8 @@ msgstr "یک قاعدهٔ نام‌دار بسازید، سپس آن را در �
 msgid "For another country, create a named domain and IP rule under “Custom rules”, then select it in a route list."
 msgstr "برای کشور دیگر، یک قاعدهٔ نام‌دار دامنه و IP در «قواعد سفارشی» بسازید، سپس آن را در فهرست مسیریابی انتخاب کنید."
 
-msgid "Inbound connection"
-msgstr "اتصال ورودی"
+msgid "Traffic source"
+msgstr "منبع ترافیک"
 
 msgid "Transparent proxy"
 msgstr "پراکسی شفاف"
@@ -1694,8 +1798,8 @@ msgstr "نصب فایل APK"
 msgid "No updates available."
 msgstr "به‌روزرسانی جدیدی موجود نیست."
 
-msgid "When all proxies fail"
-msgstr "هنگام خرابی همهٔ پراکسی‌ها"
+msgid "On proxy failure"
+msgstr "هنگام خرابی پراکسی"
 
 msgid "Through WAN"
 msgstr "از طریق WAN"
@@ -2216,6 +2320,12 @@ msgstr "نسخهٔ وب Telegram، APIها، شبکه‌های رسمی و تم�
 msgid "WhatsApp"
 msgstr "WhatsApp"
 
+msgid "Meta"
+msgstr "متا"
+
+msgid "WhatsApp, Instagram, Facebook, Messenger and Threads."
+msgstr "واتس‌اپ، اینستاگرام، فیسبوک، مسنجر و تردز."
+
 msgid "WhatsApp Web, app and related calls."
 msgstr "نسخهٔ وب WhatsApp، برنامه و تماس‌های مرتبط."
 
@@ -2249,8 +2359,44 @@ msgstr "Claude، Claude Code، Anthropic API و فایل‌های ایستای �
 msgid "Antigravity"
 msgstr "Antigravity"
 
-msgid "Antigravity and required Google AI APIs; no broad rule for google.com or googleapis.com."
-msgstr "Antigravity و APIهای لازم Google AI؛ بدون قاعدهٔ کلی برای google.com یا googleapis.com."
+msgid "Google Gemini"
+msgstr "Google Gemini"
+
+msgid "Threads"
+msgstr "Threads"
+
+msgid "X / Twitter"
+msgstr "X / Twitter"
+
+msgid "Twitch"
+msgstr "Twitch"
+
+msgid "Cursor"
+msgstr "Cursor"
+
+msgid "Grok / xAI"
+msgstr "Grok / xAI"
+
+msgid "Docker Hub"
+msgstr "Docker Hub"
+
+msgid "PlayStation Network"
+msgstr "PlayStation Network"
+
+msgid "Xbox"
+msgstr "Xbox"
+
+msgid "Epic Games"
+msgstr "Epic Games"
+
+msgid "Supercell"
+msgstr "Supercell"
+
+msgid "Gemini, NotebookLM, AI Studio and Antigravity."
+msgstr "Gemini، NotebookLM، AI Studio و Antigravity."
+
+msgid "Brawl Stars, Clash Royale and other Supercell games."
+msgstr "Brawl Stars، Clash Royale و دیگر بازی‌های Supercell."
 
 msgid "GitHub"
 msgstr "GitHub"
@@ -2315,6 +2461,24 @@ msgstr "اعمال"
 msgid "Close"
 msgstr "بستن"
 
+msgid "%d of %d"
+msgstr "%d از %d"
+
+msgid "Backup nodes"
+msgstr "گره‌های پشتیبان"
+
+msgid "Primary nodes"
+msgstr "گره‌های اصلی"
+
+msgid "Backup nodes: %d of %d"
+msgstr "گره‌های پشتیبان: %d از %d"
+
+msgid "All nodes (%d)"
+msgstr "همهٔ گره‌ها (%d)"
+
+msgid "Use all nodes"
+msgstr "استفاده از همهٔ گره‌ها"
+
 msgid "Dismiss"
 msgstr "بستن"
 
@@ -2359,9 +2523,6 @@ msgstr "در انتظار دریافت"
 
 msgid "Attach rules to a route list and apply the settings. Missing databases load automatically while XRoute is running."
 msgstr "قواعد را به یک فهرست مسیریابی پیوند دهید و تنظیمات را اعمال کنید. هنگام اجرای XRoute، پایگاه‌های موردنیاز به‌طور خودکار بارگیری می‌شوند."
-
-msgid "All supported nodes are imported; data-size and storage limits still apply."
-msgstr "همهٔ گره‌های پشتیبانی‌شده وارد می‌شوند؛ محدودیت حجم داده و فضای ذخیره‌سازی همچنان برقرار است."
 
 msgid "DNS errors: %s. Failed DNS resolution or routing."
 msgstr "خطاهای DNS: %s. خطا در تبدیل نام به نشانی یا مسیریابی درخواست‌های DNS."
@@ -2428,3 +2589,988 @@ msgstr "گزینهٔ انتخاب‌شده در دسترس نیست"
 
 msgid "Rule changed during validation. Save again."
 msgstr "قانون هنگام اعتبارسنجی تغییر کرد. دوباره ذخیره کنید."
+
+msgid "Source type"
+msgstr "نوع منبع"
+
+msgid "Connection or file"
+msgstr "اتصال یا فایل"
+
+msgid "Connection"
+msgstr "اتصال"
+
+msgid "Paste a connection URI, WireGuard profile, JSON or YAML. Leave blank to keep the saved connection."
+msgstr "پیوند اتصال، نمایهٔ WireGuard، JSON یا YAML را وارد کنید. برای نگه داشتن اتصال ذخیره‌شده، این قسمت را خالی بگذارید."
+
+msgid "Enter a connection or upload a file."
+msgstr "اتصال را وارد یا فایل را بارگذاری کنید."
+
+msgid "Upload configuration file"
+msgstr "بارگذاری فایل پیکربندی"
+
+msgid "File ready: %d nodes."
+msgstr "فایل آماده است: %d گره."
+
+msgid "%d nodes ready to import. %d invalid or unsupported entries skipped."
+msgstr "%d گره آمادهٔ ورود است. %d مورد نامعتبر یا پشتیبانی‌نشده کنار گذاشته شد."
+
+msgid "Could not import the file."
+msgstr "وارد کردن فایل انجام نشد."
+
+msgid "Connection input could not be imported. Check its format and settings."
+msgstr "وارد کردن اتصال انجام نشد. قالب و تنظیمات آن را بررسی کنید."
+
+msgid "Enter a supported connection profile within 8 MiB."
+msgstr "نمایهٔ اتصال پشتیبانی‌شده با حجم حداکثر ۸ مگابایت وارد کنید."
+
+msgid "Connection changed during import. Save again."
+msgstr "اتصال هنگام وارد کردن تغییر کرد. دوباره ذخیره کنید."
+
+msgid "Egress pools"
+msgstr "خروجی‌های ذخیره‌شده"
+
+msgid "Add egress pool"
+msgstr "افزودن خروجی"
+
+msgid "Pool name"
+msgstr "نام خروجی"
+
+msgid "Egress for %s"
+msgstr "مسیر خروجی برای %s"
+
+msgid "Try the route list proxy if the pool is unavailable"
+msgstr "اگر این خروجی در دسترس نبود، از پراکسی مسیر استفاده شود"
+
+msgid "Unavailable pool: %s"
+msgstr "گروه در دسترس نیست: %s"
+
+msgid "Change the rules that use this pool before deleting it."
+msgstr "پیش از حذف، برای قوانین وابسته به این خروجی، خروجی دیگری انتخاب کنید."
+
+
+msgid "Add cascade"
+msgstr "افزودن زنجیره"
+
+msgid "Add system VPN"
+msgstr "افزودن وی‌پی‌ان سیستم"
+
+msgid "Cascade name"
+msgstr "نام زنجیره"
+
+msgid "Cascades"
+msgstr "زنجیره‌ها"
+
+msgid "Choose a connection"
+msgstr "یک اتصال انتخاب کنید"
+
+msgid "Choose a different entry and exit."
+msgstr "ورودی و خروجی باید متفاوت باشند."
+
+msgid "Connection path"
+msgstr "مسیر اتصال"
+
+msgid "Enter a valid OpenWrt interface name."
+msgstr "نام معتبر رابط OpenWrt را وارد کنید."
+
+msgid "Enter a usable VPN DNS IP address without a prefix or zone."
+msgstr "یک نشانی IP معتبر برای DNS وی‌پی‌ان، بدون پیشوند یا محدودهٔ رابط، وارد کنید."
+
+msgid "Enter up to three DNS addresses."
+msgstr "حداکثر سه نشانی DNS وارد کنید."
+
+msgid "Entry"
+msgstr "ورودی"
+
+msgid "Exit"
+msgstr "خروجی"
+
+msgid "Leave blank to use the XRoute proxy DNS through this VPN."
+msgstr "برای استفاده از DNS پراکسی XRoute از طریق این وی‌پی‌ان، این قسمت را خالی بگذارید."
+
+msgid "OpenWrt interface name"
+msgstr "نام رابط OpenWrt"
+
+msgid "Remove references to this VPN before deleting it."
+msgstr "پیش از حذف، ارجاع‌های این وی‌پی‌ان را بردارید."
+
+msgid "Remove references to this cascade before deleting it."
+msgstr "پیش از حذف، ارجاع‌های این زنجیره را بردارید."
+
+msgid "Saved connection unavailable"
+msgstr "اتصال ذخیره‌شده در دسترس نیست"
+
+msgid "Server selection"
+msgstr "انتخاب سرور"
+
+msgid "System VPN interfaces"
+msgstr "رابط‌های وی‌پی‌ان سیستم"
+
+msgid "Use an existing OpenWrt VPN connection as an exit or as the entry of a cascade."
+msgstr "از اتصال وی‌پی‌ان موجود در OpenWrt به‌عنوان خروجی یا ورودی زنجیره استفاده کنید."
+
+msgid "Use the interface name shown under Network → Interfaces."
+msgstr "از نامی که در «شبکه → رابط‌ها» نمایش داده می‌شود استفاده کنید."
+
+msgid "VPN DNS servers"
+msgstr "سرورهای DNS وی‌پی‌ان"
+
+msgid "VPN name"
+msgstr "نام وی‌پی‌ان"
+
+msgid "Apply your other OpenWrt changes before loading a subscription."
+msgstr "پیش از بارگیری اشتراک، سایر تغییرات OpenWrt را اعمال کنید."
+
+msgid "Could not restore the previous subscription settings."
+msgstr "بازیابی تنظیمات قبلی اشتراک ممکن نبود."
+
+msgid "Enter a DNS address matching the selected protocol."
+msgstr "نشانی DNS متناسب با پروتکل انتخاب‌شده را وارد کنید."
+
+msgid "Choose an available standalone exit."
+msgstr "یک خروجی مستقل و در دسترس انتخاب کنید."
+
+msgid "Could not apply DNS settings."
+msgstr "اعمال تنظیمات DNS ممکن نبود."
+
+msgid "Apply your other OpenWrt changes before applying DNS settings."
+msgstr "پیش از اعمال تنظیمات DNS، تغییرات دیگر OpenWrt را اعمال کنید."
+
+msgid "DNS settings applied."
+msgstr "تنظیمات DNS اعمال شد."
+
+msgid "DNS draft saved."
+msgstr "پیش‌نویس DNS ذخیره شد."
+
+msgid "Not enough overlay space for package update"
+msgstr "فضای آزاد پارتیشن overlay برای به‌روزرسانی بسته کافی نیست."
+
+msgid "Could not restore the previous DNS settings."
+msgstr "بازیابی تنظیمات قبلی DNS ممکن نبود."
+
+msgid "Choose services"
+msgstr "انتخاب سرویس‌ها"
+
+msgid "Use an existing rule"
+msgstr "استفاده از قانون موجود"
+
+msgid "Find a service"
+msgstr "جست‌وجوی سرویس"
+
+msgid "No matching services"
+msgstr "سرویس منطبقی پیدا نشد"
+
+msgid "Add selected services"
+msgstr "افزودن سرویس‌های انتخاب‌شده"
+
+msgid "Server"
+msgstr "سرور"
+
+msgid "Servers"
+msgstr "سرورها"
+
+msgid "Another server…"
+msgstr "سرور دیگر…"
+
+msgid "Choose a server"
+msgstr "انتخاب سرور"
+
+msgid "Use this server"
+msgstr "استفاده از این سرور"
+
+msgid "Up to %d separate exits can be saved."
+msgstr "حداکثر %d خروجی جداگانه قابل ذخیره است."
+
+msgid "Add a subscription or server"
+msgstr "افزودن اشتراک یا سرور"
+
+msgid "Add profile"
+msgstr "افزودن نمایه"
+
+msgid "All traffic through VPN except these rules"
+msgstr "همهٔ ترافیک از VPN به‌جز این قوانین"
+
+msgid "Apply your pending OpenWrt changes first."
+msgstr "ابتدا تغییرات ذخیره‌نشدهٔ OpenWrt را اعمال کنید."
+
+msgid "Backup is ready to apply in OpenWrt."
+msgstr "پشتیبان آمادهٔ اعمال در OpenWrt است."
+
+msgid "Choose an exit per rule"
+msgstr "انتخاب خروجی برای هر قانون"
+
+msgid "Client IP address"
+msgstr "نشانی IP دستگاه"
+
+msgid "Configuration backup"
+msgstr "پشتیبان تنظیمات"
+
+msgid "Configure a routing profile"
+msgstr "تنظیم نمایهٔ مسیریابی"
+
+msgid "Could not create the backup."
+msgstr "ساخت پشتیبان ممکن نبود."
+
+msgid "Could not open the backup."
+msgstr "باز کردن پشتیبان ممکن نبود."
+
+msgid "Could not restart XRoute."
+msgstr "راه‌اندازی دوبارهٔ XRoute ممکن نبود."
+
+msgid "DNS interception is active"
+msgstr "رهگیری DNS فعال است"
+
+msgid "DNS settings"
+msgstr "تنظیمات DNS"
+
+msgid "Default profile"
+msgstr "نمایهٔ پیش‌فرض"
+
+msgid "Destination domain or IP"
+msgstr "دامنه یا IP مقصد"
+
+msgid "Details"
+msgstr "جزئیات"
+
+msgid "Device profiles"
+msgstr "نمایه‌های دستگاه"
+
+msgid "Domains and IP addresses"
+msgstr "دامنه‌ها و نشانی‌های IP"
+
+msgid "Download configuration"
+msgstr "بارگیری تنظیمات"
+
+msgid "Download journal"
+msgstr "بارگیری گزارش"
+
+msgid "First setup"
+msgstr "راه‌اندازی اولیه"
+
+msgid "Install OpenWrt package manually (.apk)"
+msgstr "نصب دستی بستهٔ OpenWrt ‏(.apk)"
+
+msgid "Node check failed"
+msgstr "بررسی گره ناموفق بود"
+
+msgid "Node check history reset"
+msgstr "سابقهٔ بررسی گره بازنشانی شد"
+
+msgid "Node check suppressed"
+msgstr "نتیجهٔ بررسی گره نادیده گرفته شد"
+
+msgid "Node recovered"
+msgstr "گره دوباره در دسترس است"
+
+msgid "Node switched"
+msgstr "گره فعال تغییر کرد"
+
+msgid "Only selected traffic through VPN"
+msgstr "فقط ترافیک انتخاب‌شده از VPN"
+
+msgid "Optional"
+msgstr "اختیاری"
+
+msgid "Other devices"
+msgstr "برای سایر دستگاه‌ها"
+
+msgid "Profile configured"
+msgstr "نمایه تنظیم شد"
+
+msgid "Profile proxy"
+msgstr "پراکسی نمایه"
+
+msgid "Replace the current XRoute settings with this backup?"
+msgstr "تنظیمات فعلی XRoute با این پشتیبان جایگزین شود؟"
+
+msgid "Restart"
+msgstr "راه‌اندازی دوباره"
+
+msgid "Restore configuration"
+msgstr "بازیابی تنظیمات"
+
+msgid "Routing mode"
+msgstr "حالت مسیریابی"
+
+msgid "Select devices"
+msgstr "انتخاب دستگاه‌ها"
+
+msgid "Servers from subscriptions"
+msgstr "سرورهای اشتراک‌ها"
+
+msgid "Set up default profile"
+msgstr "تنظیم نمایهٔ پیش‌فرض"
+
+msgid "Subscription added"
+msgstr "اشتراک افزوده شد"
+
+msgid "Test route"
+msgstr "آزمایش مسیر"
+
+msgid "Use the saved rule settings"
+msgstr "استفاده از تنظیمات ذخیره‌شدهٔ قوانین"
+
+msgid "Use profile settings"
+msgstr "طبق تنظیمات نمایه"
+
+msgid "Move rule"
+msgstr "انتقال قانون"
+
+msgid "Move from"
+msgstr "انتقال از نمایه"
+
+msgid "An HTTPS list of domains and IP networks. XRoute updates it automatically."
+msgstr "فهرست دامنه‌ها و شبکه‌های IP از طریق HTTPS. XRoute آن را خودکار به‌روزرسانی می‌کند."
+
+msgid "When the proxy is unavailable"
+msgstr "در صورت در دسترس نبودن پراکسی"
+
+msgid "Could not load this rule list. Its previous rules are intact."
+msgstr "بارگیری فهرست ممکن نبود. قوانین قبلی حفظ شدند."
+
+msgid "Enter an HTTPS rule-list URL."
+msgstr "نشانی HTTPS فهرست قوانین را وارد کنید."
+
+msgid "Expires %s"
+msgstr "انقضا در %s"
+
+msgid "Link to a text list (optional)"
+msgstr "پیوند به فهرست متنی (اختیاری)"
+
+msgid "Used %s"
+msgstr "مصرف %s"
+
+msgid "Used %s of %s · %s left"
+msgstr "مصرف %s از %s · %s باقی‌مانده"
+
+msgid "Move down"
+msgstr "انتقال به پایین"
+
+msgid "Move up"
+msgstr "انتقال به بالا"
+
+msgid "Priority"
+msgstr "اولویت"
+
+msgid "Could not test the route."
+msgstr "آزمایش مسیر ممکن نبود."
+
+msgid "No addresses"
+msgstr "نشانی یافت نشد"
+
+msgid "Managed DNS is unavailable."
+msgstr "DNS ایکس‌روت در دسترس نیست."
+
+msgid "Could not read a DNS response."
+msgstr "پاسخ DNS دریافت نشد."
+
+msgid "Client IP or MAC address"
+msgstr "نشانی IP یا MAC دستگاه"
+
+msgid "Client MAC addresses"
+msgstr "نشانی‌های MAC دستگاه‌ها"
+
+msgid "Enter a valid client MAC address."
+msgstr "یک نشانی MAC معتبر وارد کنید."
+
+msgid "Choose at least one device by MAC address, IP address or subnet."
+msgstr "دست‌کم یک نشانی MAC، نشانی IP یا زیرشبکه وارد کنید."
+
+msgid "Router traffic"
+msgstr "ترافیک روتر"
+
+msgid "OpenWrt package downloads"
+msgstr "دریافت بسته‌های OpenWrt"
+
+msgid "Choose another profile for OpenWrt packages before deleting this one."
+msgstr "پیش از حذف، نمایه دیگری برای بسته‌های OpenWrt انتخاب کنید."
+
+msgid "Choose a country or server"
+msgstr "انتخاب کشور یا سرور"
+
+msgid "Profile proxy settings"
+msgstr "تنظیمات پراکسی پروفایل"
+
+msgid "Search"
+msgstr "جستجو"
+
+msgid "Use selection"
+msgstr "انتخاب"
+
+msgid "Devices on the local network"
+msgstr "دستگاه‌های شبکهٔ محلی"
+
+msgid "Leave both unchecked to match traffic from either source."
+msgstr "اگر هیچ گزینه‌ای را تیک نزنید، قانون برای ترافیک هر دو منبع اعمال می‌شود."
+
+msgid "Apps using XRoute SOCKS5"
+msgstr "برنامه‌هایی که از SOCKS5 در XRoute استفاده می‌کنند"
+
+msgid "Paste a direct HTTPS link to a text file (use Raw on GitHub). Put one domain, IP address or subnet on each line."
+msgstr "پیوند مستقیم HTTPS به فایل متنی را وارد کنید (در GitHub از Raw استفاده کنید). هر خط باید یک دامنه، نشانی IP یا زیرشبکه داشته باشد."
+
+msgid "Add device profile"
+msgstr "افزودن پروفایل دستگاه"
+
+msgid "Unused exits"
+msgstr "خروجی‌های استفاده‌نشده"
+
+msgid "Unused rules"
+msgstr "قواعد استفاده‌نشده"
+
+msgid "Choose a server or VPN connection first."
+msgstr "ابتدا یک سرور یا اتصال VPN انتخاب کنید."
+
+msgid "Route settings"
+msgstr "تنظیمات مسیر"
+
+msgid "Proxy source"
+msgstr "منبع پراکسی"
+
+msgid "Edit rule"
+msgstr "ویرایش قانون"
+
+msgid "Default route"
+msgstr "مسیر پیش‌فرض"
+
+msgid "Add rule for a device"
+msgstr "افزودن قانون برای یک دستگاه"
+
+msgid "Device"
+msgstr "دستگاه"
+
+msgid "Choose a device"
+msgstr "دستگاهی را انتخاب کنید"
+
+msgid "Enter an IP or MAC address"
+msgstr "وارد کردن نشانی IP یا MAC"
+
+msgid "Choose a device for this rule."
+msgstr "دستگاه این قانون را انتخاب کنید."
+
+msgid "The device limit has been reached."
+msgstr "تعداد دستگاه‌های دارای قانون جداگانه به حد مجاز رسیده است."
+
+msgid "New rule"
+msgstr "قانون جدید"
+
+msgid "Apply to"
+msgstr "اعمال برای"
+
+msgid "Selected services"
+msgstr "سرویس‌های انتخاب‌شده"
+
+msgid "Choose WAN services"
+msgstr "انتخاب سرویس‌های مستقیم از WAN"
+
+msgid "Add custom route"
+msgstr "افزودن مسیر سفارشی"
+
+msgid "Proxy for selected services"
+msgstr "پراکسی برای سرویس‌های انتخاب‌شده"
+
+msgid "Saved WAN rules"
+msgstr "قواعد ذخیره‌شدهٔ WAN"
+
+msgid "Same as card"
+msgstr "مانند کارت"
+
+msgid "Connection link"
+msgstr "پیوند اتصال"
+
+msgid "This address or subnet is already used by another device profile."
+msgstr "این آدرس یا زیرشبکه قبلاً در نمایهٔ دستگاه دیگری استفاده شده است."
+
+msgid "Change the cascade servers before removing this source. %s"
+msgstr "پیش از حذف این منبع، سرورهای زنجیره را تغییر دهید. %s"
+
+msgid "APK integrity check failed"
+msgstr "بررسی یکپارچگی بستهٔ APK ناموفق بود."
+
+msgid "Route settings are read-only until the migration finishes."
+msgstr "تنظیمات مسیریابی تا پایان مهاجرت فقط خواندنی هستند."
+
+msgid "Reload this page and discard unsaved changes?"
+msgstr "این صفحه دوباره بارگیری و تغییرات ذخیره‌نشده حذف شوند؟"
+
+msgid "Retry activation"
+msgstr "تلاش دوباره برای راه‌اندازی"
+
+msgid "A setting changed in another tab. Your draft is still open. Saving it replaces the other value."
+msgstr "تنظیمی در زبانهٔ دیگری تغییر کرده است. پیش‌نویس شما همچنان باز است. ذخیرهٔ آن مقدار زبانهٔ دیگر را جایگزین می‌کند."
+
+msgid "Restore route draft"
+msgstr "بازیابی پیش‌نویس مسیر"
+
+msgid "Keep saved changes"
+msgstr "نگه‌داشتن تغییرات ذخیره‌شده"
+
+msgid "Route settings changed in another tab. Your conflicting draft is available to restore."
+msgstr "تنظیمات مسیر در زبانهٔ دیگری تغییر کرده است. می‌توانید پیش‌نویس متداخل را بازیابی کنید."
+
+msgid "Close the editor and discard its unsaved changes?"
+msgstr "ویرایشگر بسته شود و تغییرات ذخیره‌نشده کنار گذاشته شوند؟"
+
+msgid "Wait for the current operation to finish or close the dialog."
+msgstr "صبر کنید عملیات فعلی تمام شود یا پنجره را ببندید."
+
+msgid "%s and %d more"
+msgstr "%s و %d مورد دیگر"
+
+msgid "APK version is not newer"
+msgstr "بستهٔ APK با نسخه‌ای جدیدتر انتخاب کنید."
+
+msgid "This APK is not xroute-openwrt"
+msgstr "بستهٔ xroute-openwrt را انتخاب کنید."
+
+msgid "APK architecture differs from installed package"
+msgstr "معماری این APK با بستهٔ نصب‌شده متفاوت است."
+
+msgid "Not enough reclaimable overlay space for package update"
+msgstr "فضای قابل آزادسازی در overlay برای به‌روزرسانی بسته کافی نیست."
+
+msgid "Not enough RAM for compact update recovery snapshot"
+msgstr "حافظهٔ RAM برای نسخهٔ بازیابی به‌روزرسانی فشرده کافی نیست."
+
+msgid "For Cloudflare WARP, upload a MASQUE JSON profile from usque or a WireGuard configuration from wgcf."
+msgstr "برای Cloudflare WARP، نمایهٔ MASQUE به‌شکل JSON از usque یا پیکربندی WireGuard از wgcf را بارگذاری کنید."
+
+msgid "Add connection"
+msgstr "افزودن اتصال"
+
+msgid "Amazon S3"
+msgstr "Amazon S3"
+
+msgid "Choose a supported XDRIVE storage provider."
+msgstr "یک ارائه‌دهندهٔ فضای ذخیره‌سازی سازگار با XDRIVE انتخاب کنید."
+
+msgid "Cloudflare R2"
+msgstr "Cloudflare R2"
+
+msgid "Cloudflare declined this registration. You can import a WARP configuration you already have."
+msgstr "کلادفلر این ثبت‌نام را رد کرد. می‌توانید پیکربندی WARP موجودتان را وارد کنید."
+
+msgid "Cloudflare did not return a usable WARP configuration."
+msgstr "کلادفلر پیکربندی قابل استفاده‌ای برای WARP برنگرداند."
+
+msgid "Cloudflare is limiting new registrations. Try again later."
+msgstr "کلادفلر ثبت‌نام‌های جدید را محدود کرده است. بعداً دوباره تلاش کنید."
+
+msgid "Connect Cloudflare WARP"
+msgstr "اتصال به Cloudflare WARP"
+
+msgid "Could not access subscription settings."
+msgstr "دسترسی به تنظیمات اشتراک ممکن نبود."
+
+msgid "Could not import the XDRIVE connection. Check its settings and try again."
+msgstr "درون‌ریزی اتصال XDRIVE انجام نشد. تنظیمات را بررسی کنید و دوباره تلاش کنید."
+
+msgid "Could not open the subscription editor."
+msgstr "ویرایشگر اشتراک باز نشد."
+
+msgid "Could not reach the Cloudflare registration service."
+msgstr "ارتباط با سرویس ثبت‌نام کلادفلر برقرار نشد."
+
+msgid "Create connection"
+msgstr "ایجاد اتصال"
+
+msgid "Enter a Google Drive folder ID or a link to the folder."
+msgstr "شناسهٔ پوشهٔ گوگل درایو یا پیوند آن را وارد کنید."
+
+msgid "Enter a valid S3 bucket name."
+msgstr "نام معتبر باکت S3 را وارد کنید."
+
+msgid "Enter a valid S3 session token."
+msgstr "توکن معتبر نشست S3 را وارد کنید."
+
+msgid "Enter a valid S3 signing region."
+msgstr "ناحیهٔ معتبری برای امضای درخواست‌های S3 وارد کنید."
+
+msgid "Enter an HTTPS server address without credentials, a query or a fragment."
+msgstr "نشانی HTTPS سرور را بدون اطلاعات ورود، پارامتر پرس‌وجو یا قطعهٔ نشانی وارد کنید."
+
+msgid "Enter the Google OAuth client ID."
+msgstr "شناسهٔ کارخواه Google OAuth را وارد کنید."
+
+msgid "Enter the Google OAuth client secret."
+msgstr "کلید محرمانهٔ کارخواه Google OAuth را وارد کنید."
+
+msgid "Enter the Google OAuth refresh token."
+msgstr "توکن نوسازی Google OAuth را وارد کنید."
+
+msgid "Enter the S3 access key ID."
+msgstr "شناسهٔ کلید دسترسی S3 را وارد کنید."
+
+msgid "Enter the S3 secret access key."
+msgstr "کلید دسترسی محرمانهٔ S3 را وارد کنید."
+
+msgid "Enter the VLESS UUID configured on the XDRIVE server."
+msgstr "شناسهٔ UUID پروتکل VLESS را که روی سرور XDRIVE تنظیم شده وارد کنید."
+
+msgid "Enter the VLESS client encryption value configured for this XDRIVE server."
+msgstr "مقدار رمزنگاری کارخواه VLESS را که برای این سرور XDRIVE پیکربندی شده وارد کنید."
+
+msgid "Enter the WebDAV application password."
+msgstr "گذرواژهٔ برنامهٔ WebDAV را وارد کنید."
+
+msgid "Enter the WebDAV username."
+msgstr "نام کاربری WebDAV را وارد کنید."
+
+msgid "Enter the path to the XDRIVE folder or object prefix."
+msgstr "مسیر پوشهٔ XDRIVE یا پیشوند اشیا را وارد کنید."
+
+msgid "Fill from rclone.conf"
+msgstr "تکمیل از rclone.conf"
+
+msgid "Folder or object prefix"
+msgstr "پوشه یا پیشوند اشیا"
+
+msgid "Google Drive"
+msgstr "گوگل درایو"
+
+msgid "Google Drive folder ID or link"
+msgstr "شناسه یا پیوند پوشهٔ گوگل درایو"
+
+msgid "Google OAuth client ID"
+msgstr "شناسهٔ کارخواه Google OAuth"
+
+msgid "Google OAuth client secret"
+msgstr "کلید محرمانهٔ کارخواه Google OAuth"
+
+msgid "Google OAuth refresh token"
+msgstr "توکن نوسازی Google OAuth"
+
+msgid "HTTPS endpoint"
+msgstr "نشانی سرویس HTTPS"
+
+msgid "I accept Cloudflare’s Terms of Service"
+msgstr "شرایط استفادهٔ کلادفلر را می‌پذیرم"
+
+msgid "Import storage settings from rclone.conf"
+msgstr "درون‌ریزی تنظیمات ذخیره‌سازی از rclone.conf"
+
+msgid "MinIO"
+msgstr "MinIO"
+
+msgid "Nextcloud (WebDAV)"
+msgstr "Nextcloud (WebDAV)"
+
+msgid "Paste one unencrypted rclone.conf section for a supported storage provider."
+msgstr "یک بخش رمزنگاری‌نشده از rclone.conf را برای یک ارائه‌دهندهٔ سازگار جای‌گذاری کنید."
+
+msgid "Registering with Cloudflare…"
+msgstr "در حال ثبت‌نام در کلادفلر…"
+
+msgid "Registration failed and Cloudflare did not confirm removal of the incomplete device."
+msgstr "ثبت‌نام ناموفق بود و کلادفلر حذف دستگاه نیمه‌ثبت‌شده را تأیید نکرد."
+
+msgid "S3 access key ID"
+msgstr "شناسهٔ کلید دسترسی S3"
+
+msgid "S3 bucket"
+msgstr "باکت S3"
+
+msgid "S3 secret access key"
+msgstr "کلید دسترسی محرمانهٔ S3"
+
+msgid "S3 session token (optional)"
+msgstr "توکن نشست S3 (اختیاری)"
+
+msgid "S3 signing region"
+msgstr "ناحیهٔ امضای درخواست‌های S3"
+
+msgid "S3-compatible storage"
+msgstr "فضای ذخیره‌سازی سازگار با S3"
+
+msgid "Set up XDRIVE"
+msgstr "راه‌اندازی XDRIVE"
+
+msgid "Storage provider"
+msgstr "ارائه‌دهندهٔ فضای ذخیره‌سازی"
+
+msgid "Storage settings filled."
+msgstr "تنظیمات فضای ذخیره‌سازی وارد شد."
+
+msgid "The WARP connection was registered. Try adding it to your sources again."
+msgstr "اتصال WARP ثبت شد. دوباره آن را به منابع خود اضافه کنید."
+
+msgid "The rclone Google Drive section needs its own OAuth client ID, client secret and refresh token."
+msgstr "بخش گوگل درایو در rclone به شناسهٔ کارخواه OAuth، کلید محرمانهٔ کارخواه و توکن نوسازی اختصاصی نیاز دارد."
+
+msgid "The router could not save the WARP configuration."
+msgstr "روتر نتوانست پیکربندی WARP را ذخیره کند."
+
+msgid "The subscription editing session expired. Reopen the editor before applying changes."
+msgstr "نشست ویرایش اشتراک به پایان رسید. پیش از اعمال تغییرات، ویرایشگر را دوباره باز کنید."
+
+msgid "This rclone section uses an authentication method that XDRIVE setup does not support."
+msgstr "روش احراز هویت این بخش rclone در راه‌انداز XDRIVE پشتیبانی نمی‌شود."
+
+msgid "Use a DNS endpoint and a bucket without dots for virtual-hosted S3, or turn this option off."
+msgstr "برای آدرس‌دهی مبتنی بر میزبان مجازی S3، از نام دامنه و نام باکتِ بدون نقطه استفاده کنید یا این گزینه را خاموش کنید."
+
+msgid "Use connection"
+msgstr "استفاده از اتصال"
+
+msgid "Use the UUID, client encryption value and existing storage folder configured for the XDRIVE server."
+msgstr "از UUID، مقدار رمزنگاری کارخواه و پوشهٔ موجودی استفاده کنید که برای سرور XDRIVE تنظیم شده‌اند."
+
+msgid "Use virtual-hosted S3 addressing"
+msgstr "آدرس‌دهی مبتنی بر میزبان مجازی S3"
+
+msgid "Could not confirm whether the settings were applied. Reopen XRoute and check them."
+msgstr "اعمال تنظیمات تأیید نشد. XRoute را دوباره باز و تنظیمات را بررسی کنید."
+
+msgid "VLESS UUID"
+msgstr "شناسهٔ UUID پروتکل VLESS"
+
+msgid "Apply or discard your pending XRoute changes first."
+msgstr "ابتدا تغییرات در انتظار XRoute را اعمال یا لغو کنید."
+
+msgid "Could not activate the restored XRoute settings."
+msgstr "تنظیمات بازیابی‌شدهٔ XRoute اعمال نشد."
+
+msgid "Could not restore the previous XRoute settings."
+msgstr "بازگرداندن تنظیمات پیشین XRoute ممکن نبود."
+
+msgid "Restoring XRoute settings…"
+msgstr "در حال بازیابی تنظیمات XRoute…"
+
+msgid "XRoute settings restored."
+msgstr "تنظیمات XRoute بازیابی شد."
+
+msgid "Cascade entries must not form a loop."
+msgstr "ورودی زنجیره‌ها نباید حلقه تشکیل دهد."
+
+msgid "XDRIVE requires the VLESS client encryption value from the server. “none” is unsupported."
+msgstr "XDRIVE به مقدار رمزنگاری کارخواه VLESS از سرور نیاز دارد. «none» پشتیبانی نمی‌شود."
+
+msgid "Paste an unencrypted rclone.conf for a supported storage provider."
+msgstr "rclone.conf رمزنگاری‌نشدهٔ یک فضای ذخیره‌سازی پشتیبانی‌شده را وارد کنید."
+
+msgid "Choose a section from rclone.conf."
+msgstr "بخشی از rclone.conf را انتخاب کنید."
+
+msgid "Choose Yandex Disk (WebDAV) and enter an application password."
+msgstr "Yandex Disk (WebDAV) را انتخاب کنید و گذرواژهٔ برنامه را وارد کنید."
+
+msgid "Enter a public IP address and port, for example 162.159.192.1:2408 or [2606:4700::1]:443."
+msgstr "نشانی IP عمومی و درگاه را وارد کنید، مانند 162.159.192.1:2408 یا [2606:4700::1]:443."
+
+msgid "Current XRoute connection"
+msgstr "اتصال کنونی XRoute"
+
+msgid "Registration connection"
+msgstr "اتصال ثبت‌نام"
+
+msgid "Tunnel endpoint (IP and port, optional)"
+msgstr "نقطهٔ پایانی تونل (IP و درگاه، اختیاری)"
+
+msgid "VLESS client encryption"
+msgstr "رمزنگاری کارخواه VLESS"
+
+msgid "WebDAV"
+msgstr "WebDAV"
+
+msgid "WebDAV application password"
+msgstr "گذرواژهٔ برنامهٔ WebDAV"
+
+msgid "WebDAV settings filled. Enter the original application password."
+msgstr "تنظیمات WebDAV وارد شد. گذرواژهٔ اصلی برنامه را وارد کنید."
+
+msgid "WebDAV username"
+msgstr "نام کاربری WebDAV"
+
+msgid "Yandex Disk (WebDAV)"
+msgstr "یاندکس دیسک (WebDAV)"
+
+msgid "rclone.conf section"
+msgstr "بخش rclone.conf"
+
+msgid "Package installed, but configured DNS is unavailable (%s)."
+msgstr "بسته نصب شد، اما DNS پیکربندی‌شده در دسترس نیست (%s)."
+
+msgid "Package installed, but configured DNS is unavailable."
+msgstr "بسته نصب شد، اما DNS پیکربندی‌شده در دسترس نیست."
+
+msgid "OpenWrt VPN"
+msgstr "وی‌پی‌ان OpenWrt"
+
+msgid "Connect through cloud storage"
+msgstr "اتصال از طریق فضای ذخیره‌سازی ابری"
+
+msgid "Applying XRoute settings…"
+msgstr "در حال اعمال تنظیمات XRoute…"
+
+msgid "Choose another connection for OpenWrt package downloads before deleting this source."
+msgstr "پیش از حذف این منبع، اتصال دیگری را برای دانلود بسته‌های OpenWrt انتخاب کنید."
+
+msgid "Apply or discard the other OpenWrt changes before applying route settings."
+msgstr "پیش از اعمال مسیرها، سایر تغییرات OpenWrt را اعمال یا لغو کنید."
+
+msgid "Applying route settings…"
+msgstr "در حال اعمال تنظیمات مسیریابی…"
+
+msgid "Could not apply route settings. Previous settings restored. Your edits are still available."
+msgstr "اعمال مسیرها ممکن نبود. تنظیمات قبلی بازیابی شد و ویرایش‌های شما در دسترس است."
+
+msgid "Could not confirm that the previous route settings were restored."
+msgstr "بازیابی مسیرهای قبلی تأیید نشد."
+
+msgid "Could not confirm the route settings. Reopen XRoute and check them."
+msgstr "تأیید تنظیمات مسیریابی ممکن نبود. XRoute را دوباره باز کنید و تنظیمات را بررسی کنید."
+
+msgid "Could not save route settings."
+msgstr "ذخیره تنظیمات مسیریابی ممکن نبود."
+
+msgid "No route settings to apply."
+msgstr "تنظیمات مسیریابی تغییری نکرده است."
+
+msgid "Route settings applied."
+msgstr "تنظیمات مسیریابی اعمال شد."
+
+msgid "Route settings saved. Routing is disabled."
+msgstr "تنظیمات ذخیره شد. مسیریابی غیرفعال است."
+
+msgid "Could not access route settings."
+msgstr "دسترسی به تنظیمات مسیریابی ممکن نبود."
+
+msgid "Could not open the route editor."
+msgstr "ویرایشگر مسیرها باز نشد."
+
+msgid "Route draft saved in this tab."
+msgstr "پیش‌نویس مسیرها در این زبانه ذخیره شد."
+
+msgid "Route settings changed in another tab. Review your draft and reset it before applying again."
+msgstr "تنظیمات مسیریابی در زبانه دیگری تغییر کرده است. پیش‌نویس را بررسی و پیش از اعمال دوباره بازنشانی کنید."
+
+msgid "The route editing session expired. Reset the draft to reopen the editor."
+msgstr "نشست ویرایش مسیرها به پایان رسید. برای باز کردن دوباره ویرایشگر، پیش‌نویس را بازنشانی کنید."
+
+msgid "This source is used by a route draft."
+msgstr "این منبع در پیش‌نویس یک مسیر استفاده می‌شود."
+
+msgid "Automatically detected addresses"
+msgstr "نشانی‌های شناسایی‌شدهٔ خودکار"
+
+msgid "Apply or reset the subscription draft before starting a connection wizard."
+msgstr "پیش از اجرای راهنمای اتصال، پیش‌نویس اشتراک را اعمال یا بازنشانی کنید."
+
+msgid "Connection settings changed in another tab. Reset the draft before applying new changes."
+msgstr "تنظیمات اتصال در زبانهٔ دیگری تغییر کرد. پیش از اعمال تغییرات جدید، پیش‌نویس را بازنشانی کنید."
+
+msgid "OpenWrt is applying other settings. Wait and try again."
+msgstr "OpenWrt در حال اعمال تنظیمات دیگری است. صبر کنید و دوباره امتحان کنید."
+
+msgid "The router discarded the expired subscription draft. Review your changes before applying again."
+msgstr "مسیریاب پیش‌نویس منقضی‌شدهٔ اشتراک‌ها را حذف کرد. پیش از اعمال دوباره، تغییرات را بررسی کنید."
+
+msgid "The router discarded the expired route draft. Review your changes before applying again."
+msgstr "مسیریاب پیش‌نویس منقضی‌شدهٔ مسیریابی را حذف کرد. پیش از اعمال دوباره، تغییرات را بررسی کنید."
+
+msgid "Check the tunnel transport, SNI and UDP ports. Enter two to eight distinct ports separated by commas."
+msgstr "انتقال تونل، SNI و درگاه‌های UDP را بررسی کنید. دو تا هشت درگاه متفاوت را با ویرگول جدا کنید."
+
+msgid "MASQUE transport"
+msgstr "انتقال MASQUE"
+
+msgid "TLS server name (SNI, optional)"
+msgstr "نام سرور TLS (SNI، اختیاری)"
+
+msgid "Fragment TLS ClientHello"
+msgstr "قطعه‌بندی TLS ClientHello"
+
+msgid "Send UDP noise before tunnel packets"
+msgstr "ارسال نویز UDP پیش از بسته‌های تونل"
+
+msgid "UDP ports for new connections (optional)"
+msgstr "درگاه‌های UDP برای اتصال‌های جدید (اختیاری)"
+
+msgid "TLS fragmentation"
+msgstr "قطعه‌بندی TLS"
+
+msgid "UDP noise"
+msgstr "نویز UDP"
+
+msgid "UDP ports: %s"
+msgstr "درگاه‌های UDP: %s"
+
+msgid "A saved connection has similar MASQUE settings: %s"
+msgstr "اتصال ذخیره‌شده‌ای تنظیمات MASQUE مشابهی دارد: %s"
+
+msgid "Create another connection"
+msgstr "ایجاد اتصال دیگری"
+
+msgid "Advanced tunnel options"
+msgstr "تنظیمات پیشرفته تونل"
+
+msgid "Chinese marketplaces"
+msgstr "بازارهای آنلاین چین"
+
+msgid "Taobao, Tmall, JD and Pinduoduo."
+msgstr "تائوبائو، تی‌مال، جی‌دی و پیندودو."
+
+msgid "Service network database is unavailable or too large."
+msgstr "پایگاه دادهٔ شبکه‌های سرویس‌ها در دسترس نیست یا از محدودیت اندازه فراتر رفته است."
+
+msgid "Could not confirm the update check. Try again."
+msgstr "شروع بررسی به‌روزرسانی‌ها تأیید نشد. دوباره تلاش کنید."
+
+msgid "Choose configuration file"
+msgstr "انتخاب فایل پیکربندی"
+
+msgid "Replace configuration"
+msgstr "جایگزینی پیکربندی"
+
+msgid "Cancel replacement"
+msgstr "لغو جایگزینی"
+
+msgid "Delete source"
+msgstr "حذف منبع"
+
+msgid "Delete source?"
+msgstr "منبع حذف شود؟"
+
+msgid "The source “%s” will be removed when you apply settings."
+msgstr "منبع «%s» پس از اعمال تنظیمات حذف می‌شود."
+
+msgid "Refresh subscription"
+msgstr "به‌روزرسانی اشتراک"
+
+msgid "Retry loading"
+msgstr "تلاش دوباره برای بارگیری"
+
+msgid "The source was saved, but other pending changes could not be moved. Reopen the editor and review the draft."
+msgstr "منبع ذخیره شد، اما تغییرات در انتظار منتقل نشدند. ویرایشگر را دوباره باز کنید و پیش‌نویس را بررسی کنید."
+
+msgid "Choose the proxy protocol: SOCKS5 or HTTP."
+msgstr "پروتکل پراکسی را انتخاب کنید: SOCKS5 یا HTTP."
+
+msgid "Entry nodes"
+msgstr "گره‌های ورودی"
+
+msgid "Choose a non-WireGuard exit when using a subscription as the entry."
+msgstr "وقتی ورودی اشتراک است، خروجی غیر WireGuard را انتخاب کنید."
+
+msgid "Leave empty to use all compatible standalone nodes."
+msgstr "برای استفاده از همه گره‌های مستقل سازگار، خالی بگذارید."
+
+msgid "Sign in again to continue editing in this tab."
+msgstr "برای ادامهٔ ویرایش در این زبانه دوباره وارد شوید."
+
+msgid "Could not sign in. Check the password and try again."
+msgstr "ورود ناموفق بود. گذرواژه را بررسی کنید و دوباره تلاش کنید."
+
+msgid "Log in"
+msgstr "ورود"
+
+msgid "Password"
+msgstr "گذرواژه"
+
+msgid "Session expired"
+msgstr "نشست منقضی شده است"
+
+msgid "Username"
+msgstr "نام کاربری"
+
+msgid "DNS settings changed in another tab. Reopen this page to review your saved draft."
+msgstr "تنظیمات DNS در برگهٔ دیگری تغییر کرده است. برای بررسی پیش‌نویس ذخیره‌شده، این صفحه را دوباره باز کنید."

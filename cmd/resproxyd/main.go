@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,13 +20,14 @@ import (
 	"github.com/Ati054/xroute-openwrt/internal/agentport"
 	"github.com/Ati054/xroute-openwrt/internal/capture"
 	"github.com/Ati054/xroute-openwrt/internal/daemon"
-	"github.com/Ati054/xroute-openwrt/internal/generation"
+	"github.com/Ati054/xroute-openwrt/internal/dnsproxy"
+	"github.com/Ati054/xroute-openwrt/internal/healthcontract"
 	"github.com/Ati054/xroute-openwrt/internal/releaseupdate"
 	"github.com/Ati054/xroute-openwrt/internal/resources"
 	"github.com/Ati054/xroute-openwrt/internal/rulesets"
-	"github.com/Ati054/xroute-openwrt/internal/selection"
 	"github.com/Ati054/xroute-openwrt/internal/settings"
 	"github.com/Ati054/xroute-openwrt/internal/sip003"
+	"github.com/Ati054/xroute-openwrt/internal/subscription"
 	"github.com/Ati054/xroute-openwrt/internal/xray"
 	"github.com/Ati054/xroute-openwrt/internal/xraycli"
 	clog "github.com/xtls/xray-core/common/log"
@@ -33,8 +36,14 @@ import (
 var version = "dev"
 
 func main() {
-	// Configuration compilation precedes Xray's configured runtime logger.
-	clog.ReplaceWithSeverityLogger(clog.Severity_Warning)
+	if filepath.Base(os.Args[0]) == "wget" {
+		if err := apkProxyFetch(context.Background(), os.Args[1:], os.Getenv("XROUTE_APK_HTTP_PROXY"), os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, ": %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	configureStartupLog(os.Args)
 	if filepath.Base(os.Args[0]) == "xray" {
 		xraycli.Main()
 		return
@@ -44,11 +53,73 @@ func main() {
 		if errors.Is(err, daemon.ErrRestartRequired) {
 			os.Exit(2)
 		}
+		if errors.Is(err, daemon.ErrRouteApplyControllerUnavailable) {
+			os.Exit(4)
+		}
+		if errors.Is(err, daemon.ErrRouteApplyRejected) {
+			os.Exit(5)
+		}
+		if errors.Is(err, daemon.ErrRouteApplySuperseded) {
+			os.Exit(6)
+		}
 		os.Exit(1)
 	}
 }
 
+type discardInputValidationLogs struct{}
+
+func (discardInputValidationLogs) Handle(clog.Message) {}
+
+func configureStartupLog(args []string) {
+	// The upload helper returns one JSON document. Upstream validation
+	// warnings can also contain parts of the imported configuration.
+	if len(args) > 1 && (args[1] == "input-import" || args[1] == "warp-register") && filepath.Base(args[0]) != "xray" {
+		clog.RegisterHandler(discardInputValidationLogs{})
+		return
+	}
+	// Configuration compilation precedes Xray's configured runtime logger.
+	clog.ReplaceWithSeverityLogger(clog.Severity_Warning)
+}
+
 func execute(arguments []string) error {
+	if len(arguments) == 1 && arguments[0] == "warp-settings" {
+		return warpSettings()
+	}
+	if len(arguments) > 0 && arguments[0] == "warp-register" {
+		return warpRegister(arguments[1:])
+	}
+	if len(arguments) > 0 && arguments[0] == "input-import" {
+		if len(arguments) != 2 {
+			return errors.New("one connection upload slot is required")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		admitGraph := func(ctx context.Context, body []byte) (subscription.ManualInputCounts, error) {
+			return subscription.ValidateManualFileGraph(ctx, body, xray.ValidateOutbound, xray.AdmitNodeOutbound, xray.RenderOutbound, xray.AdmitOwnOutbound)
+		}
+		ref, counts, err := subscription.ImportConfigurationUpload(ctx, "/tmp", filepath.Join(daemon.DefaultPaths().DataRoot, "inputs"), arguments[1], xray.ValidateOutbound, admitGraph)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(struct {
+			Ref subscription.InputRef `json:"ref"`
+			subscription.ManualInputCounts
+		}{ref, counts})
+	}
+	if len(arguments) == 3 && arguments[0] == "capture-prune-profile-dns" {
+		var ports []int
+		for _, raw := range strings.Fields(arguments[2]) {
+			port, err := strconv.Atoi(raw)
+			if err != nil {
+				return err
+			}
+			ports = append(ports, port)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), capture.LegacyDNSCleanupTimeout)
+		defer cancel()
+		_, err := capture.PruneProfileDNS(ctx, arguments[1], ports)
+		return err
+	}
 	if len(arguments) > 0 && arguments[0] == "capture-prune-dns" {
 		if len(arguments) < 3 || len(arguments) > 4 {
 			return errors.New("usage: capture-prune-dns IFNAME DNSPORT [--clients=CIDR,...]")
@@ -73,7 +144,7 @@ func execute(arguments []string) error {
 		return err
 	}
 	if len(arguments) > 0 && (arguments[0] == "capture-rules" || arguments[0] == "capture-emergency-rules" || arguments[0] == "capture-guard-rules") {
-		if len(arguments) < 5 || len(arguments) > 264 {
+		if len(arguments) < 5 || len(arguments) > 266 {
 			return errors.New("usage: capture-rules IFNAME PORT DNSPORT IPV6MODE [--block-ping] [IP...]")
 		}
 		port, err := strconv.Atoi(arguments[2])
@@ -101,6 +172,19 @@ func execute(arguments []string) error {
 					return errors.New("invalid client capture scope")
 				}
 				policy.ClientCIDRs = strings.Split(value, ",")
+			} else if option == "--only-scoped" {
+				policy.OnlyScoped = true
+			} else if value, ok := strings.CutPrefix(option, "--retired-profile-ports="); ok {
+				if len(value) > 1024 || policy.RetiredPorts != nil || json.Unmarshal([]byte(value), &policy.RetiredPorts) != nil {
+					cancel()
+					return errors.New("invalid retired capture ports")
+				}
+			} else if strings.HasPrefix(option, "--source-scopes=") {
+				value := strings.TrimPrefix(option, "--source-scopes=")
+				if len(value) > 96<<10 || policy.SourceScopes != nil || json.Unmarshal([]byte(value), &policy.SourceScopes) != nil {
+					cancel()
+					return errors.New("invalid source capture scopes")
+				}
 			}
 		}
 		policy.Automatic = capture.Discover(ctx)
@@ -159,15 +243,23 @@ func execute(arguments []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(result)
 	}
-	if len(arguments) < 1 || len(arguments) > 2 {
-		return errors.New("usage: resproxyd {run|reload|render-base|refresh [source-id]|status|health|locations|capture-restore|rulesets|rulesets-refresh|dns-restore|version}")
+	if len(arguments) < 1 || len(arguments) > 2 && (len(arguments) != 3 || arguments[0] != "refresh") {
+		return errors.New("usage: resproxyd {run|reload|render-base|refresh [source-id [request-id]]|status|health|locations|capture-restore|rulesets|rulesets-refresh|dns-restore|version}")
 	}
-	restoreInput := len(arguments) == 2 && (arguments[0] == "capture-restore-rules" || arguments[0] == "capture-recovery-rules" || arguments[0] == "capture-bootstrap-rules") && arguments[1] == "--config-stdin"
-	if len(arguments) > 1 && !restoreInput && arguments[0] != "refresh" && arguments[0] != "refresh-worker" && arguments[0] != "plugins-install" && arguments[0] != "plugins-worker" {
-		return errors.New("only refresh accepts a source ID")
+	restoreInput := len(arguments) == 2 && (arguments[0] == "capture-restore-rules" || arguments[0] == "capture-recovery-rules" || arguments[0] == "capture-bootstrap-rules" || arguments[0] == "capture-transition-rules") && arguments[1] == "--config-stdin"
+	if len(arguments) > 1 && !restoreInput {
+		switch arguments[0] {
+		case "reload", "init-reload", "route-apply-status", "refresh", "refresh-worker", "plugins-install", "plugins-worker", "route-test", "prepare-rule-feed", "backup-import":
+		default:
+			return errors.New("unexpected command argument")
+		}
 	}
 	paths := daemon.DefaultPaths()
 	switch arguments[0] {
+	case "migrate-routes":
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		return settings.MigrateSystemRoutes(ctx)
 	case "dns-uninstall":
 		if os.Getenv("RESPROXY_KEEP_CAPTURE") == "1" {
 			return nil
@@ -196,9 +288,28 @@ func execute(arguments []string) error {
 		}
 		return sip003.BeginInstall(arguments[1])
 	case "reload":
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if len(arguments) == 2 {
+			return daemon.RequestRouteApply(context.Background(), paths, arguments[1])
+		}
+		return daemon.RequestReload(context.Background(), paths)
+	case "init-reload":
+		expectedID := ""
+		if len(arguments) == 2 {
+			expectedID = arguments[1]
+		}
+		return daemon.RequestInitReload(context.Background(), paths, expectedID)
+	case "route-apply-status":
+		expectedID := ""
+		if len(arguments) == 2 {
+			expectedID = arguments[1]
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		return daemon.RequestReload(ctx, paths)
+		receipt, err := daemon.RouteApplyStatus(ctx, paths, expectedID)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(receipt)
 	case "dns-wan-refresh":
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -209,12 +320,15 @@ func execute(arguments []string) error {
 	case "version":
 		fmt.Println(version)
 		return nil
-	case "capture-protect":
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	case "capture-protect", "capture-reassert":
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		config, err := settings.ReadProtectionSystemUCI(ctx)
 		if err != nil {
 			return err
+		}
+		if arguments[0] == "capture-reassert" {
+			return daemon.ReassertCapture(ctx, config, paths)
 		}
 		return daemon.ProtectCapture(ctx, config, paths)
 	case "dns-restore":
@@ -230,20 +344,32 @@ func execute(arguments []string) error {
 			daemon.CaptureCompatibility
 		}{Version: version, LastFailure: daemon.LastServiceFailure(paths), CaptureCompatibility: daemon.InspectCaptureCompatibility(ctx)})
 	case "refresh":
+		requested := "*"
+		ticket := ""
+		if len(arguments) >= 2 {
+			requested = arguments[1]
+		}
+		if len(arguments) == 3 {
+			ticket = arguments[2]
+			if !daemon.ValidRefreshTicket(ticket) || requested == "*" || requested == daemon.ManualRefreshSources {
+				return errors.New("invalid subscription request ID")
+			}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 		config, err := settings.ReadSystemSubscriptions(ctx)
 		if err != nil {
 			return err
 		}
-		requested := "*"
-		if len(arguments) == 2 {
-			requested = arguments[1]
+		if requested == daemon.ManualRefreshSources && !slices.ContainsFunc(config.Subscriptions, func(source settings.Subscription) bool {
+			return source.Kind == "manual"
+		}) {
+			return nil
 		}
 		if !config.Enabled {
-			return daemon.BeginOfflineRefresh(config, paths, requested)
+			return daemon.BeginOfflineRefresh(ctx, config, paths, requested, ticket)
 		}
-		return daemon.RequestRefresh(ctx, paths, config.Subscriptions, requested)
+		return daemon.RequestRefresh(ctx, paths, config.Subscriptions, requested, ticket)
 	case "refresh-worker":
 		if len(arguments) != 2 {
 			return errors.New("refresh-worker requires a source ID")
@@ -259,6 +385,10 @@ func execute(arguments []string) error {
 		if err != nil {
 			return err
 		}
+		names, err := rulesets.DatabaseNames()
+		if err != nil {
+			return err
+		}
 		var status any
 		if body, err := os.ReadFile(filepath.Join(paths.RunRoot, "rulesets-status.json")); err == nil {
 			_ = json.Unmarshal(body, &status)
@@ -270,7 +400,7 @@ func execute(arguments []string) error {
 		if inventory.Complete {
 			automatic = inventory.Addresses
 		}
-		return json.NewEncoder(os.Stdout).Encode(map[string]any{"choices": choices, "status": status, "automatic_ips": automatic})
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{"choices": choices, "database_names": names, "status": status, "automatic_ips": automatic})
 	case "rulesets-refresh":
 		if !running(paths) {
 			return errors.New("service is not running")
@@ -331,7 +461,7 @@ func execute(arguments []string) error {
 			config = input.Config()
 		}
 		return daemon.BootstrapCapture(ctx, config, paths)
-	case "capture-recovery-rules", "capture-bootstrap-rules":
+	case "capture-recovery-rules", "capture-bootstrap-rules", "capture-transition-rules":
 		if len(arguments) != 2 || arguments[1] != "--config-stdin" {
 			return errors.New("capture recovery requires validated configuration input")
 		}
@@ -342,9 +472,12 @@ func execute(arguments []string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		var body string
-		if arguments[0] == "capture-bootstrap-rules" {
+		switch arguments[0] {
+		case "capture-bootstrap-rules":
 			body, err = daemon.RenderBootstrapCapture(input)
-		} else {
+		case "capture-transition-rules":
+			body, err = daemon.RenderTransitionCapture(ctx, input, false)
+		default:
 			body, err = daemon.RenderCaptureRecovery(ctx, input)
 		}
 		if err != nil {
@@ -361,10 +494,13 @@ func execute(arguments []string) error {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			var body string
-			if daemon.ProtectionActive(paths) && !daemon.StartupFailed(paths) {
-				body, err = daemon.RenderCaptureProtection(ctx, input)
-			} else {
+			switch {
+			case daemon.StartupFailed(paths), !daemon.ProtectionActive(paths):
 				body, err = daemon.RenderCaptureRecovery(ctx, input)
+			case daemon.TransitionProtectionActive(paths):
+				body, err = daemon.RenderTransitionCapture(ctx, input, true)
+			default:
+				body, err = daemon.RenderCaptureProtection(ctx, input)
 			}
 			if err != nil {
 				return err
@@ -451,6 +587,89 @@ func execute(arguments []string) error {
 		return err
 	case "locations":
 		return printLocations(paths)
+	case "route-draft-check-sources":
+		if len(arguments) != 1 {
+			return errors.New("unexpected route draft source check arguments")
+		}
+		return checkRouteDraftSources(paths, os.Stdin)
+	case "prepare-rule-feed":
+		if len(arguments) != 2 {
+			return errors.New("one rule-list URL is required")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		return daemon.PrepareRuleFeed(ctx, paths, arguments[1])
+	case "backup-export", "backup-import":
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		inputRoot := filepath.Join(paths.DataRoot, "inputs")
+		if arguments[0] == "backup-export" && len(arguments) == 1 {
+			body, err := settings.ExportBackup(ctx, inputRoot)
+			if err != nil {
+				return err
+			}
+			_, err = os.Stdout.Write(body)
+			return err
+		}
+		if arguments[0] != "backup-import" || len(arguments) != 2 {
+			return errors.New("one backup upload slot is required")
+		}
+		body, err := subscription.ConsumePrivateUpload(ctx, "/tmp", arguments[1], settings.MaxBackupBytes)
+		if err != nil {
+			return err
+		}
+		sections, err := settings.ImportBackup(ctx, inputRoot, body)
+		if err != nil {
+			return err
+		}
+		for _, section := range sections {
+			if address, _ := section["list_url"].(string); section[".type"] == "rule" && address != "" {
+				if err := daemon.PrepareRuleFeed(ctx, paths, address); err != nil {
+					return err
+				}
+			}
+		}
+		return json.NewEncoder(os.Stdout).Encode(sections)
+	case "route-test":
+		if len(arguments) != 2 || len(arguments[1]) > 2048 {
+			return errors.New("one route query is required")
+		}
+		var query struct {
+			xray.RouteQuery
+			ResolveDNS bool `json:"resolve_dns"`
+		}
+		if err := json.Unmarshal([]byte(arguments[1]), &query); err != nil {
+			return errors.New("invalid route query")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		config, err := settings.ReadSystemUCI(ctx)
+		if err != nil {
+			return err
+		}
+		client, err := xray.NewAPIClient(fmt.Sprintf("127.0.0.1:%d", config.Base.APIPort))
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		decision, err := client.TestClientRoute(ctx, query.RouteQuery, config.Base)
+		if err != nil {
+			return err
+		}
+		reply := struct {
+			xray.RouteDecision
+			DNS       []dnsproxy.DiagnosticReply `json:"dns,omitempty"`
+			DNSStatus string                     `json:"dns_status,omitempty"`
+		}{RouteDecision: decision}
+		if _, ipErr := netip.ParseAddr(query.Destination); query.ResolveDNS && ipErr != nil {
+			reply.DNS, err = daemon.RequestDNSTest(context.Background(), paths, query.Destination, query.Source)
+			if errors.Is(err, daemon.ErrManagedDNSUnavailable) {
+				reply.DNSStatus = "unavailable"
+			} else if err != nil {
+				reply.DNSStatus = "error"
+			}
+		}
+		return json.NewEncoder(os.Stdout).Encode(reply)
 	case "run", "render-base":
 		runCtx := context.Background()
 		if arguments[0] == "run" {
@@ -460,7 +679,7 @@ func execute(arguments []string) error {
 			defer stop()
 		}
 		ctx, cancel := context.WithTimeout(runCtx, 10*time.Second)
-		config, err := settings.ReadSystemUCI(ctx)
+		config, revision, err := settings.ReadSystemUCIWithRouteApply(ctx)
 		cancel()
 		if err != nil {
 			if arguments[0] == "run" {
@@ -476,40 +695,45 @@ func execute(arguments []string) error {
 			_, err = os.Stdout.Write(append(body, '\n'))
 			return err
 		}
-		return daemon.RunSupervised(runCtx, config, paths)
+		return daemon.RunSupervised(runCtx, config, paths.WithRouteApplyRevision(revision))
 	default:
 		return errors.New("unknown subcommand")
 	}
 }
 
 func printLocations(paths daemon.Paths) error {
-	_, nodes, err := (generation.Store{Root: paths.DataRoot, MetadataRoot: paths.RunRoot}).CurrentMetadata()
-	if errors.Is(err, os.ErrNotExist) {
-		nodes = nil
-	} else if err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	nodes, err := daemon.CatalogInventory(ctx, paths)
+	if err != nil {
 		return err
 	}
-	return json.NewEncoder(os.Stdout).Encode(selection.PublicInventory(nodes))
+	inventory, err := daemon.PublicLocationInventory(ctx, nodes)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(inventory)
 }
 
 func printStatus(paths daemon.Paths) error {
-	_, nodes, err := (generation.Store{Root: paths.DataRoot, MetadataRoot: paths.RunRoot}).CurrentMetadata()
-	if errors.Is(err, os.ErrNotExist) {
-		nodes = nil
-	} else if err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	nodes, err := daemon.CatalogInventory(ctx, paths)
+	if err != nil {
 		return err
 	}
 	type policyState struct {
-		WANFallbackActive bool   `json:"wan_fallback_active"`
-		Selected          string `json:"selected"`
-		RuntimeSelected   string `json:"runtime_selected"`
-		RuntimeConfirmed  bool   `json:"runtime_confirmed"`
-		RuntimeError      string `json:"runtime_error"`
-		LastSwitchReason  string `json:"last_switch_reason"`
-		CheckedAt         string `json:"checked_at"`
+		WANFallbackActive bool                        `json:"wan_fallback_active"`
+		Selected          string                      `json:"selected"`
+		RuntimeSelected   string                      `json:"runtime_selected"`
+		RuntimeConfirmed  bool                        `json:"runtime_confirmed"`
+		RuntimeError      string                      `json:"runtime_error"`
+		LastSwitchReason  string                      `json:"last_switch_reason"`
+		CheckedAt         string                      `json:"checked_at"`
+		Node              *healthcontract.RuntimeNode `json:"node,omitempty"`
 	}
 	states := map[string]policyState{}
-	if body, err := os.ReadFile(filepath.Join(paths.RunRoot, "health-state", "selector-runtime.json")); err == nil {
+	if body, err := readHealthView(paths, "selector-runtime.json"); err == nil {
 		var snapshot struct {
 			Policies map[string]policyState `json:"policies"`
 		}
@@ -639,10 +863,18 @@ func setFreshLatencyDeltas(nodes []nodeHealth, now time.Time, activeSeconds, bac
 	}
 }
 
+func readHealthView(paths daemon.Paths, legacy string) ([]byte, error) {
+	root := filepath.Join(paths.RunRoot, "health-state")
+	if body, err := os.ReadFile(filepath.Join(root, "graph-monitor.json")); !errors.Is(err, os.ErrNotExist) {
+		return body, err
+	}
+	return os.ReadFile(filepath.Join(root, legacy))
+}
+
 func printHealth(paths daemon.Paths) error {
 	// The controller already owns and summarizes history. CLI users consume the
 	// same compact view as LuCI; legacy history is read only before its creation.
-	if body, err := os.ReadFile(filepath.Join(paths.RunRoot, "health-state", "monitor.json")); err == nil {
+	if body, err := readHealthView(paths, "monitor.json"); err == nil {
 		var snapshot struct {
 			Health []policyHealth `json:"health"`
 		}
@@ -793,7 +1025,9 @@ func running(paths daemon.Paths) bool {
 func captureAddresses(values []string) []string {
 	var addresses []string
 	for _, value := range values {
-		if value != "--block-ping" && value != "--protocol-dns" && !strings.HasPrefix(value, "--clients=") {
+		if value != "--block-ping" && value != "--protocol-dns" && value != "--only-scoped" &&
+			!strings.HasPrefix(value, "--clients=") && !strings.HasPrefix(value, "--source-scopes=") &&
+			!strings.HasPrefix(value, "--retired-profile-ports=") {
 			addresses = append(addresses, value)
 		}
 	}

@@ -2,8 +2,19 @@ package dns
 
 import (
 	"encoding/binary"
+	"strings"
+
 	"golang.org/x/net/dns/dnsmessage"
 )
+
+func IsManagedInbound(tag string) bool {
+	return tag == "resproxy-dns-transparent" || tag == "resproxy-dns-transparent6" ||
+		strings.HasPrefix(tag, "resproxy-dns-transparent-scope-")
+}
+
+func IsManagedRelay(tag string) bool {
+	return tag == "resproxy-local-dns" || strings.HasPrefix(tag, "resproxy-local-dns-scope-")
+}
 
 // IsRequestHeader recognizes the query envelope used by the managed DNS
 // listeners. Small malformed question counts still reach the DNS backend and

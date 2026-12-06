@@ -264,7 +264,7 @@ func (c *Client) establish(ctx context.Context, dialer internet.Dialer) (*tunnel
 		conn.Close()
 		return nil, errors.New("not a CONNECT-IP connection")
 	}
-	t, err := newTunnel(conn, mconn.LocalAddrs(), c.remoteDNS, c.removeTunnel)
+	t, err := newTunnel(conn, mconn.LocalAddrs(), c.remoteDNS, mconn.MTU(), c.removeTunnel)
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -315,7 +315,7 @@ func (t *tunnel) Close() error {
 	return nil
 }
 
-func newTunnel(conn stat.Connection, local []netip.Addr, remoteDNS []netip.Addr, onClose func(*tunnel)) (*tunnel, error) {
+func newTunnel(conn stat.Connection, local []netip.Addr, remoteDNS []netip.Addr, mtu int, onClose func(*tunnel)) (*tunnel, error) {
 	var dns []netip.Addr
 	for _, addr := range remoteDNS {
 		if slices.ContainsFunc(local, func(l netip.Addr) bool { return l.Is4() == addr.Is4() }) {
@@ -327,7 +327,7 @@ func newTunnel(conn stat.Connection, local []netip.Addr, remoteDNS []netip.Addr,
 		dns = remoteDNS
 	}
 
-	dev, tnet, err := wireguard.CreateNetTUN(local, dns, masque.MinPacketSize, nil)
+	dev, tnet, err := wireguard.CreateNetTUN(local, dns, mtu, nil)
 	if err != nil {
 		return nil, err
 	}

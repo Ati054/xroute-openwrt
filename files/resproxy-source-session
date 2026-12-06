@@ -1,0 +1,146 @@
+#!/bin/sh
+set -eu
+umask 077
+. /usr/libexec/resproxy-session-state
+
+valid_sid() {
+	[ "${#1}" -eq 32 ] || return 1
+	case "$1" in *[!a-f0-9]*) return 1 ;; esac
+}
+
+revision() {
+	local hash
+	hash=$(sha256sum /etc/config/resproxy) || return 1
+	printf '%s\n' "${hash%% *}"
+}
+
+record_revision() {
+	printf '%s\n' "$1" "${2:-}" "$scope" > "$record.tmp" && mv -f "$record.tmp" "$record"
+}
+
+capture_scope() {
+	local projection hash
+	projection=$(printf '%s' "${snapshot:-}" | /usr/bin/ucode /usr/libexec/resproxy-route-projection.uc /etc/config/resproxy "$1") || return 1
+	hash=$(printf '%s\n' "$projection" | sha256sum) || return 1
+	printf '%s\n' "${hash%% *}"
+}
+
+if [ "${1:-}" != route-editor ]; then
+	sessions=/var/run/resproxy/route-sessions
+	mkdir -p "$sessions"
+	exec 9>"$sessions/lock"
+	flock -x 9
+fi
+
+methods='["session","destroy"],["uci","get"],["uci","add"],["uci","set"],["uci","delete"],["uci","order"],["uci","changes"],["uci","revert"]'
+case "$#" in
+	0)
+		baseline=$(revision)
+		scope=$(capture_scope source)
+		[ "$(revision)" = "$baseline" ] || exit 1
+		for record in $(find "$sessions" -name 'source-*' -type f -mmin +30); do
+			old_sid=${record##*/source-}
+			valid_sid "$old_sid" || continue
+			code=0
+			ubus -S call session get "{\"ubus_rpc_session\":\"$old_sid\"}" >/dev/null 2>&1 || code=$?
+			case "$code" in 0) touch "$record" ;; 4) rm -f "$record" ;; esac
+		done
+		;;
+	1) [ "$1" = route-editor ] || exit 2 ;;
+	2)
+		valid_sid "$2" || exit 2
+		record="$sessions/source-$2"
+		[ -f "$record" ] || exit 1
+		{
+			read -r baseline
+			read -r provisional || :
+			read -r scope || :
+		} < "$record"
+		arg="{\"ubus_rpc_session\":\"$2\"}"
+		case "$1" in
+			apply)
+				# A previous browser may have missed the automatic rpcd rollback.
+				current=$(revision)
+				if [ -n "$provisional" ] && [ "$current" = "$baseline" ]; then
+					record_revision "$baseline"
+					forget_provisional "$2"
+					provisional=
+				fi
+				[ -z "$provisional" ] || exit 1
+				# A session opened during another Apply may already have its
+				# provisional switches as the baseline.
+				if foreign_provisional "$2" "$current"; then
+					printf '{"status":"busy"}\n'
+					exit 0
+				fi
+				if [ "$current" != "$baseline" ]; then
+					if [ -z "$scope" ] ||
+					   ! snapshot=$(ubus -S call uci get "{\"ubus_rpc_session\":\"$2\",\"config\":\"resproxy\"}") ||
+					   ! new_scope=$(capture_scope source-check) || [ "$scope" != "$new_scope" ]; then
+						printf '{"status":"conflict"}\n'
+						exit 0
+					fi
+				fi
+				if [ "$(revision)" != "$current" ]; then
+					printf '{"status":"conflict"}\n'
+					exit 0
+				fi
+				# rpcd restores the exact file that preceded this Apply.
+				baseline=$current
+				record_revision "$baseline"
+				code=0
+				ubus -S call uci apply "{\"ubus_rpc_session\":\"$2\",\"rollback\":true,\"timeout\":$rollback_timeout}" >/dev/null || code=$?
+				if [ "$code" -eq 6 ] && [ "$(revision)" = "$baseline" ]; then
+					if session_missing "$arg"; then
+						printf '{"status":"expired"}\n'
+					else
+						printf '{"status":"busy"}\n'
+					fi
+					exit 0
+				fi
+				[ "$code" -eq 0 ] || exit "$code"
+				provisional=$(revision)
+				remember_provisional "$2" "$provisional"
+				record_revision "$baseline" "$provisional"
+				;;
+			confirm)
+				[ -n "$provisional" ] && [ "$(revision)" = "$provisional" ] || exit 1
+				scope=$(capture_scope source)
+				[ "$(revision)" = "$provisional" ] || exit 1
+				ubus -S call uci confirm "$arg" >/dev/null
+				forget_provisional "$2"
+				record_revision "$provisional"
+				;;
+			rollback)
+				code=0
+				ubus -S call uci rollback "$arg" >/dev/null || code=$?
+				case "$code" in
+					0) ;;
+					4|5) [ -n "$provisional" ] || exit "$code" ;;
+					*) exit "$code" ;;
+				esac
+				[ "$(revision)" = "$baseline" ] || exit 1
+				forget_provisional "$2"
+				record_revision "$baseline"
+				;;
+			*) exit 2 ;;
+		esac
+		printf '{"status":"ok"}\n'
+		exit 0
+		;;
+	*) exit 2 ;;
+esac
+
+# Only callers granted this exact file.exec command may create the scoped
+# session. It has no login identity and cannot edit any other UCI package.
+reply=$(ubus -S call session create '{"timeout":900}')
+sid=$(printf '%s' "$reply" | jsonfilter -e '@.ubus_rpc_session')
+valid_sid "$sid" || exit 1
+
+if ! ubus -S call session grant "{\"ubus_rpc_session\":\"$sid\",\"scope\":\"uci\",\"objects\":[[\"resproxy\",\"read\"],[\"resproxy\",\"write\"]]}" >/dev/null ||
+   ! ubus -S call session grant "{\"ubus_rpc_session\":\"$sid\",\"scope\":\"ubus\",\"objects\":[$methods]}" >/dev/null ||
+   { [ "$#" -eq 0 ] && { record="$sessions/source-$sid"; ! record_revision "$baseline"; }; }; then
+	ubus -S call session destroy "{\"ubus_rpc_session\":\"$sid\"}" >/dev/null 2>&1 || :
+	exit 1
+fi
+printf '{"session":"%s"}\n' "$sid"

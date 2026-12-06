@@ -39,6 +39,9 @@ func compactRulesetSnapshot(snapshot rulesets.Snapshot, root string) (rulesets.S
 		if err != nil {
 			return rulesets.Snapshot{}, false, err
 		}
+		if source.Reference == "" && compiled.Reference != "" {
+			compiled.SeedHash = rulesets.PackSeedHash(id)
+		}
 		result.Packs[id] = compiled
 	}
 	for code, country := range snapshot.Countries {
@@ -66,7 +69,8 @@ func unchangedDomainStatuses(before, after rulesets.Snapshot, statuses []ruleset
 			old = before.Packs[status.ID]
 			new = after.Packs[status.ID]
 		}
-		if old.Reference != "" && old.Reference == new.Reference && old.Entries == new.Entries {
+		if old.Reference != "" && old.Reference == new.Reference && old.Entries == new.Entries &&
+			!after.ServiceNetworkSourcesChanged(before, status.ID) {
 			status.State = "unchanged"
 		}
 	}

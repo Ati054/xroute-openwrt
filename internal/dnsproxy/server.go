@@ -4,7 +4,6 @@
 package dnsproxy
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -14,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -34,29 +34,44 @@ import (
 )
 
 const maxDNSMessage = 4096
+const blockedByRule = "!blocked"
 
 type Policy struct {
 	ProxyOutageAction        string
+	UnmatchedWAN             bool   `json:",omitzero"`
+	DefaultPool              string `json:",omitzero"`
+	DefaultPoolWAN           bool   `json:",omitzero"`
+	DefaultPoolGraph         string `json:",omitzero"`
+	CommonPolicy             string `json:",omitzero"`
 	ID                       string
 	SourceCIDRs              []string
+	SourceMACs               []string `json:",omitempty"`
+	EgressPool               bool     `json:",omitzero"`
 	Rules                    []Rule
 	DirectDomains            []string
 	DirectServiceExpressions []string
 	RUZoneMode               string
+	GraphPath                string `json:",omitzero"` // TCP selector alias from the applied graph layout.
+	Suspended                bool   `json:",omitzero"` // Stop new external DNS for a policy during a routing transition.
 }
 
 type Rule struct {
-	Action       string
-	OutageAction string
-	Domains      []string
+	Action         string
+	OutageAction   string
+	Domains        []string
+	PoolID         string `json:",omitzero"`
+	FallbackToList bool   `json:",omitzero"`
+	GraphPath      string `json:",omitzero"`
 }
 
 type Config struct {
-	Routes            *dnsroute.Registry // confirmed in-process production routes
-	TrustLocalRelay   bool               // Accept bounded PROXY-v2 datagrams only from loopback.
+	Routes            *dnsroute.Registry  // confirmed in-process production routes
+	PathPinner        dnsroute.PathPinner `json:"-"` // nonnil requires exact immutable path dialing
+	TrustLocalRelay   bool                // Accept bounded PROXY-v2 datagrams only from loopback.
 	Port              int
 	ProxyPort         int
 	PolicyProxyPorts  map[string]int // one local Xray HTTP inbound per route list
+	ProfilePorts      map[int]string // destination port assigned by LAN capture
 	ProxyURL          string
 	DirectURL         string
 	DirectBootstrapIP string                                    // resolved before taking over router DNS
@@ -75,16 +90,21 @@ type server struct {
 	routeMu               sync.Mutex
 	routeClients          map[string]routeClient
 	generationStarted     string
+	generationPolicies    []Policy
+	activeResolvers       atomic.Pointer[resolverSet]
+	resolverRevision      atomic.Uint64
 	workers               sync.WaitGroup
 	config                Config
 	proxy                 *http.Client
 	policyProxies         map[string]*http.Client
+	profileTopology       atomic.Pointer[dnsProfileTopology]
 	direct                *http.Client
 	directAddress         string
 	directTCPPreferred    dnsTransportPreference
 	prefixes              []policyPrefix
 	matcherMu             sync.RWMutex
 	matchers              map[string]domainMatcher
+	assignments           *policyAssignments
 	stateMu               sync.RWMutex
 	ruleWANActive         map[string]bool
 	proxySelections       map[string]string
@@ -123,6 +143,7 @@ type server struct {
 	failureRouteBlocked   atomic.Uint64
 	failureRouteChanged   atomic.Uint64
 	failureEndpoint       atomic.Uint64
+	wanDNSUnavailable     [wanDNSUnavailableReasonCount]atomic.Uint64
 	failureQueue          atomic.Uint64
 	failureSubmission     atomic.Uint64
 	failureRelay          atomic.Uint64
@@ -158,20 +179,29 @@ type policyPrefix struct {
 }
 
 type domainMatcher struct {
-	assets   []geodata.DomainMatcher
-	compact  *strmatcher.MphMatcherGroup
-	proxyWAN bool
-	ordered  []domainActionRule
-	exact    map[string]bool
-	suffixes map[string]bool
-	keywords []string
-	patterns []*regexp.Regexp
+	assets           []geodata.DomainMatcher
+	compact          *strmatcher.MphMatcherGroup
+	proxyWAN         bool
+	unmatchedWAN     bool
+	defaultPool      string
+	defaultPoolWAN   bool
+	defaultPoolGraph string
+	commonPolicy     string
+	graph            string
+	ordered          []domainActionRule
+	exact            map[string]bool
+	suffixes         map[string]bool
+	keywords         []string
+	patterns         []*regexp.Regexp
 }
 
 type domainActionRule struct {
-	action       string
-	outageAction string
-	matcher      domainMatcher
+	action         string
+	outageAction   string
+	pool           string
+	fallbackToList bool
+	graph          string
+	matcher        domainMatcher
 }
 
 // Start binds UDP and TCP before returning, so LAN capture cannot be enabled
@@ -189,13 +219,33 @@ func Start(ctx context.Context, config Config) (func(), func([]Policy) error, er
 
 // Prepared owns compiled routing but no sockets or running workers.
 type Prepared struct {
-	server  *server
-	started atomic.Bool
+	server         *server
+	started        atomic.Bool
+	stageProfiles  func(context.Context, map[string]int, map[int]string) (func(), error)
+	retireProfiles func(map[string]int, map[int]string)
 }
 
 // Prepare can overlap an external resolver's shutdown. It neither binds the
 // listener nor changes system DNS; Start still confirms both sockets first.
 func Prepare(config Config) (*Prepared, error) {
+	if err := validateGraphDNSPaths(config, config.Policies); err != nil {
+		return nil, err
+	}
+	if config.PathPinner != nil {
+		if config.Routes == nil {
+			return nil, errors.New("exact DNS paths require the live route registry")
+		}
+		for _, policy := range config.Policies {
+			port := config.proxyPolicyPort(policy.ID)
+			if port < 1024 || port > 65535 {
+				return nil, errors.New("exact DNS path has no dedicated local inbound")
+			}
+		}
+		port := config.proxyPolicyPort(config.DefaultPolicy)
+		if port < 1024 || port > 65535 {
+			return nil, errors.New("exact default DNS path has no dedicated local inbound")
+		}
+	}
 	if config.Port < 1024 || config.Port > 65535 || config.ProxyPort < 1024 || config.ProxyPort > 65535 ||
 		config.DefaultPolicy == "" || (config.Mode != "proxy-only" && config.Mode != "proxy-fallback-wan") {
 		return nil, errors.New("invalid DNS listener configuration")
@@ -214,32 +264,32 @@ func Prepare(config Config) (*Prepared, error) {
 	if err != nil {
 		return nil, err
 	}
-	proxyTransport := proxyHTTPTransport(config.ProxyPort)
-	directTransport := &http.Transport{ForceAttemptHTTP2: true, MaxIdleConns: 8,
-		MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second}
-	if config.DirectBootstrapIP != "" {
-		_, port, _ := net.SplitHostPort(directEndpoint.Address)
-		address := net.JoinHostPort(config.DirectBootstrapIP, port)
-		directTransport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, address)
-		}
+	assignments, err := buildPolicyAssignments(config.Policies)
+	if err != nil {
+		return nil, err
 	}
+	proxyTransport := proxyHTTPTransport(config.ProxyPort)
+	direct, directAddress := newDirectResolver(directEndpoint, config.DirectBootstrapIP)
 	totalRAM := resources.CurrentBudget().Total
 	s := &server{config: config,
-		proxy:         newDoHClient(proxyTransport),
-		direct:        newDoHClient(directTransport),
-		policyProxies: make(map[string]*http.Client),
-		cache:         make(map[string]*cacheEntry),
-		cacheBudget:   dnsCacheBudget(totalRAM),
-		requestBudget: dnsWorkBudget(totalRAM),
-		clientBudget:  dnsWorkBudget(totalRAM),
-		matchers:      matchers,
+		proxy:              newDoHClient(proxyTransport),
+		direct:             direct,
+		directAddress:      directAddress,
+		generationPolicies: config.Policies,
+		policyProxies:      make(map[string]*http.Client),
+		cache:              make(map[string]*cacheEntry),
+		cacheBudget:        dnsCacheBudget(totalRAM),
+		requestBudget:      dnsWorkBudget(totalRAM),
+		clientBudget:       dnsWorkBudget(totalRAM),
+		matchers:           matchers,
+		assignments:        assignments,
+		prefixes:           assignments.prefixes,
 	}
 	s.clientMemory = newMemoryGate(s.clientBudget, dnsClientMemory)
 	if config.DirectBootstrap.upstream == config.DirectURL && config.DirectBootstrap.transportKnown {
 		s.directTCPPreferred.remember(config.DirectBootstrap.tcpPreferred, config.DirectBootstrap.transportRTT)
 	}
-	if directEndpoint.Protocol == "wan" {
+	if directEndpoint.Protocol == "wan" || config.WANChanges != nil {
 		lookup := config.WANNameservers
 		if lookup == nil {
 			lookup = discoverWANDNS
@@ -249,24 +299,17 @@ func Prepare(config Config) (*Prepared, error) {
 			s.wanDNS.current.Store(config.DirectBootstrap.wan)
 		}
 	}
-	if config.DirectBootstrapIP != "" {
-		_, port, _ := net.SplitHostPort(directEndpoint.Address)
-		s.directAddress = net.JoinHostPort(config.DirectBootstrapIP, port)
-	}
 	for _, policy := range config.Policies {
-		if port := config.PolicyProxyPorts[policy.ID]; port != 0 {
+		port := config.proxyPolicyPort(policy.ID)
+		if policy.EgressPool && port == 0 {
+			return nil, errors.New("egress pool has no dedicated DNS inbound")
+		}
+		if port != 0 {
 			if port < 1024 || port > 65535 {
 				return nil, fmt.Errorf("invalid DNS proxy port for %s", policy.ID)
 			}
 			transport := proxyHTTPTransport(port)
 			s.policyProxies[policy.ID] = newDoHClient(transport)
-		}
-		for _, raw := range policy.SourceCIDRs {
-			prefix, err := netip.ParsePrefix(raw)
-			if err != nil {
-				return nil, err
-			}
-			s.prefixes = append(s.prefixes, policyPrefix{policy.ID, prefix})
 		}
 	}
 	return &Prepared{server: s}, nil
@@ -282,24 +325,29 @@ func (prepared *Prepared) Start(ctx context.Context) (func(), func([]Policy) err
 	}
 	s := prepared.server
 	config := s.config
-	if s.wanDNS != nil {
-		s.wanDNS.refresh(ctx)
+	retryWANDiscovery := config.DirectURL == WANResolverURL && s.wanDNS.refresh(ctx) != nil
+	var topologyMu sync.Mutex
+	listeners := make(map[int]func())
+	ports := []int{config.Port}
+	for port := range config.ProfilePorts {
+		ports = append(ports, port)
 	}
-	address := net.JoinHostPort("", fmt.Sprint(config.Port))
-	udp, err := net.ListenPacket("udp", address)
-	if err != nil {
-		return nil, nil, err
+	bound := make([]dnsSocketPair, 0, len(ports))
+	closeListeners := func() {
+		for _, pair := range bound {
+			pair.close()
+		}
 	}
-	if err := enableDNSPacketInfo(udp); err != nil {
-		udp.Close()
-		return nil, nil, fmt.Errorf("DNS UDP destination metadata: %w", err)
-	}
-	s.udpBufferBytes = configureUDPQueue(udp, s.requestBudget)
-	tcpConfig := dnsListenConfig()
-	tcp, err := tcpConfig.Listen(ctx, "tcp", address)
-	if err != nil {
-		_ = udp.Close()
-		return nil, nil, err
+	for i, port := range ports {
+		pair, err := bindDNSPort(ctx, port)
+		if err != nil {
+			closeListeners()
+			return nil, nil, err
+		}
+		bound = append(bound, pair)
+		if i == 0 {
+			s.udpBufferBytes = configureUDPQueue(pair.udp, s.requestBudget)
+		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	var unsubscribe func()
@@ -309,14 +357,22 @@ func (prepared *Prepared) Start(ctx context.Context) (func(), func([]Policy) err
 	var once sync.Once
 	// Listener loops count as workers before Wait begins; their accepted jobs
 	// cannot race WaitGroup.Add against an empty counter during shutdown.
-	s.workers.Add(2)
-	go func() { defer s.workers.Done(); s.serveUDP(ctx, udp) }()
-	go func() { defer s.workers.Done(); s.serveTCP(ctx, tcp) }()
+	startListener := func(port int, pair dnsSocketPair) {
+		listenerCtx, stop := context.WithCancel(ctx)
+		listeners[port] = func() { stop(); pair.close() }
+		s.serveDNSPair(listenerCtx, pair)
+	}
+	for i, pair := range bound {
+		startListener(ports[i], pair)
+	}
 	s.workers.Add(1)
 	go func() { defer s.workers.Done(); s.watchState(ctx) }()
 	if s.wanDNS != nil {
 		s.workers.Add(1)
-		go func() { defer s.workers.Done(); s.wanDNS.watch(ctx, config.WANChanges) }()
+		go func() {
+			defer s.workers.Done()
+			s.wanDNS.watch(ctx, config.WANChanges, retryWANDiscovery)
+		}()
 	}
 	if config.StatusPath != "" {
 		s.workers.Add(1)
@@ -328,21 +384,100 @@ func (prepared *Prepared) Start(ctx context.Context) (func(), func([]Policy) err
 			if unsubscribe != nil {
 				unsubscribe()
 			}
-			_ = udp.Close()
-			_ = tcp.Close()
+			topologyMu.Lock()
+			for _, stop := range listeners {
+				stop()
+			}
+			topologyMu.Unlock()
 			s.requests().close()
 			s.workers.Wait()
 			s.closeRouteClients()
 			s.proxy.CloseIdleConnections()
-			s.direct.CloseIdleConnections()
+			s.resolvers().direct.CloseIdleConnections()
 			for _, client := range s.policyProxies {
 				client.CloseIdleConnections()
 			}
+			if current := s.profileTopology.Load(); current != nil {
+				for _, client := range current.clients {
+					client.CloseIdleConnections()
+				}
+			}
 		})
 	}
-	if err := s.publishGeneration(config.Policies); err != nil {
+	if err := s.publishGeneration(config.Policies, s.resolvers()); err != nil {
 		closeAll()
 		return nil, nil, err
+	}
+	prepared.stageProfiles = func(request context.Context, proxyPorts map[string]int, profilePorts map[int]string) (func(), error) {
+		topologyMu.Lock()
+		defer topologyMu.Unlock()
+		if err := errors.Join(ctx.Err(), request.Err()); err != nil {
+			return nil, err
+		}
+		previous := s.currentProfileTopology()
+		next, addedClients, err := previous.withProfiles(proxyPorts, profilePorts)
+		if err != nil {
+			return nil, err
+		}
+		fresh := make(map[int]dnsSocketPair)
+		for port := range profilePorts {
+			if _, exists := previous.scopes[port]; exists {
+				continue
+			}
+			pair, err := bindDNSPort(request, port)
+			if err != nil {
+				for _, pair := range fresh {
+					pair.close()
+				}
+				return nil, err
+			}
+			fresh[port] = pair
+		}
+		s.profileTopology.Store(next)
+		for port, pair := range fresh {
+			startListener(port, pair)
+		}
+		return sync.OnceFunc(func() {
+			topologyMu.Lock()
+			defer topologyMu.Unlock()
+			for port := range fresh {
+				listeners[port]()
+				delete(listeners, port)
+			}
+			s.profileTopology.Store(&previous)
+			for _, client := range addedClients {
+				client.CloseIdleConnections()
+			}
+		}), nil
+	}
+	prepared.retireProfiles = func(proxyPorts map[string]int, scopes map[int]string) {
+		topologyMu.Lock()
+		defer topologyMu.Unlock()
+		current := s.currentProfileTopology()
+		for port := range current.scopes {
+			if _, keep := scopes[port]; !keep {
+				listeners[port]()
+				delete(listeners, port)
+			}
+		}
+		next := &dnsProfileTopology{proxyPorts: maps.Clone(proxyPorts), scopes: maps.Clone(scopes), clients: maps.Clone(current.clients)}
+		for id, client := range current.clients {
+			if _, keep := proxyPorts[id]; !keep {
+				delete(next.clients, id)
+				client.CloseIdleConnections()
+			}
+		}
+		s.profileTopology.Store(next)
+		// The route registry has already revoked these selectors. Drop its
+		// empty client records too, including rules admitted after startup.
+		s.routeMu.Lock()
+		for tag, client := range s.routeClients {
+			id := strings.TrimPrefix(tag, "resproxy-")
+			if client.stamp.Tag == "" && (Config{PolicyProxyPorts: next.proxyPorts}).proxyPolicyPort(id) == 0 {
+				delete(s.routeClients, tag)
+			}
+		}
+		s.routeMu.Unlock()
 	}
 	go func() { <-ctx.Done(); closeAll() }()
 	return closeAll, s.updatePolicies, nil
@@ -351,6 +486,9 @@ func (prepared *Prepared) Start(ctx context.Context) (func(), func([]Policy) err
 func proxyHTTPTransport(port int) *http.Transport {
 	proxyURL, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
 	return &http.Transport{Proxy: http.ProxyURL(proxyURL), ForceAttemptHTTP2: true,
+		// Leave time within the shared DNS lookup budget to recover once
+		// from a stalled handshake or a stale pooled HTTP connection.
+		TLSHandshakeTimeout: 3 * time.Second, ResponseHeaderTimeout: 3 * time.Second,
 		MaxIdleConns: 16, MaxIdleConnsPerHost: 8, // Keep the idle tunnel through a 30-second cache refresh. A selected-node
 		// change retires it, so reuse never pins DNS to a previous route.
 		IdleConnTimeout: 90 * time.Second}
@@ -367,19 +505,22 @@ func (s *server) writeStatus(ctx context.Context) {
 			"queries": s.queries.Load(), "proxy": s.proxyUse.Load(),
 			"direct": s.directUse.Load(), "fallback": s.fallbackUse.Load(),
 			"cache_hits": s.cacheHits.Load(), "local": s.localUse.Load(),
-			"unsupported_opcode":      s.unsupportedOpcode.Load(),
-			"failures":                s.failures.Load(),
-			"dns_failures":            s.dnsFailures.Load(),
-			"failure_invalid_query":   s.failureInvalidQuery.Load(),
-			"failure_local":           s.failureLocal.Load(),
-			"failure_route_not_ready": s.failureRouteNotReady.Load(),
-			"failure_route_blocked":   s.failureRouteBlocked.Load(),
-			"failure_route_changed":   s.failureRouteChanged.Load(),
-			"failure_endpoint":        s.failureEndpoint.Load(),
-			"failure_queue":           s.failureQueue.Load(),
-			"failure_submission":      s.failureSubmission.Load(),
-			"failure_relay":           s.failureRelay.Load(),
-			"active_queries":          uint64(s.activeQueries.Load()), "tcp_clients": uint64(s.tcpClients.Load()),
+			"unsupported_opcode":        s.unsupportedOpcode.Load(),
+			"failures":                  s.failures.Load(),
+			"dns_failures":              s.dnsFailures.Load(),
+			"failure_invalid_query":     s.failureInvalidQuery.Load(),
+			"failure_local":             s.failureLocal.Load(),
+			"failure_route_not_ready":   s.failureRouteNotReady.Load(),
+			"failure_route_blocked":     s.failureRouteBlocked.Load(),
+			"failure_route_changed":     s.failureRouteChanged.Load(),
+			"failure_endpoint":          s.failureEndpoint.Load(),
+			"failure_wan_dns_status":    s.wanDNSUnavailable[wanDNSStatusUnavailable].Load(),
+			"failure_wan_dns_no_uplink": s.wanDNSUnavailable[wanDNSNoUplink].Load(),
+			"failure_wan_dns_pending":   s.wanDNSUnavailable[wanDNSAwaitingServers].Load(),
+			"failure_queue":             s.failureQueue.Load(),
+			"failure_submission":        s.failureSubmission.Load(),
+			"failure_relay":             s.failureRelay.Load(),
+			"active_queries":            uint64(s.activeQueries.Load()), "tcp_clients": uint64(s.tcpClients.Load()),
 			"request_budget_bytes": uint64(s.requestBudget), "tcp_budget_bytes": uint64(s.clientBudget),
 			"upstream_timeouts": s.upstreamTimeouts.Load(), "upstream_transport_errors": s.upstreamTransport.Load(),
 			"upstream_invalid_responses": s.upstreamInvalid.Load(), "upstream_last_http_status": uint64(s.upstreamHTTPStatus.Load()),
@@ -415,17 +556,28 @@ func (s *server) writeStatus(ctx context.Context) {
 }
 
 func (s *server) updatePolicies(policies []Policy) error {
+	config := s.config
+	config.PolicyProxyPorts = s.currentProfileTopology().proxyPorts
+	if err := validateGraphDNSPaths(config, policies); err != nil {
+		return err
+	}
 	matchers, err := compilePolicyMatchers(policies)
+	if err != nil {
+		return err
+	}
+	assignments, err := buildPolicyAssignments(policies)
 	if err != nil {
 		return err
 	}
 	s.matcherMu.Lock()
 	// Publish under the matcher lock, so evidence cannot span the change.
-	if err := s.publishGeneration(policies); err != nil {
+	if err := s.publishGeneration(policies, s.resolvers()); err != nil {
 		s.matcherMu.Unlock()
 		return err
 	}
 	s.matchers = matchers
+	s.assignments = assignments
+	s.generationPolicies = policies
 	s.cacheMu.Lock()
 	s.clearCacheLocked()
 	s.cacheMu.Unlock()
@@ -451,13 +603,15 @@ func (compiler *matcherCompiler) compile(policy Policy, allowCompact bool) (doma
 	if policy.ProxyOutageAction != "" && policy.ProxyOutageAction != "block" && policy.ProxyOutageAction != "wan" {
 		return domainMatcher{}, errors.New("invalid proxy traffic outage action")
 	}
-	cacheable := len(policy.Rules) == 0 && policy.ProxyOutageAction == ""
+	cacheable := len(policy.Rules) == 0 && policy.ProxyOutageAction == "" && policy.GraphPath == ""
 	if cacheable {
 		if cached, exists := compiler.cachedLeaf(policy, allowCompact); exists {
 			return cached, nil
 		}
 	}
-	result := domainMatcher{proxyWAN: policy.ProxyOutageAction == "wan"}
+	result := domainMatcher{proxyWAN: policy.ProxyOutageAction == "wan", unmatchedWAN: policy.UnmatchedWAN,
+		graph: policy.GraphPath, defaultPool: policy.DefaultPool, defaultPoolWAN: policy.DefaultPoolWAN,
+		defaultPoolGraph: policy.DefaultPoolGraph, commonPolicy: policy.CommonPolicy}
 	// Reuse the core's pointer-free arena for large custom lists. Building it
 	// directly avoids holding a temporary string map alongside the new index.
 	// Small lists keep maps: their savings do not justify building an MPH table.
@@ -495,7 +649,7 @@ func (compiler *matcherCompiler) compile(policy Policy, allowCompact bool) (doma
 		result.suffixes[name] = true
 	}
 	for _, rule := range policy.Rules {
-		if rule.Action != "direct" && rule.Action != "proxy" {
+		if rule.Action != "direct" && rule.Action != "proxy" && rule.Action != "block" {
 			return domainMatcher{}, errors.New("invalid domain rule action")
 		}
 		if rule.OutageAction != "" && rule.OutageAction != "block" && rule.OutageAction != "wan" {
@@ -515,7 +669,8 @@ func (compiler *matcherCompiler) compile(policy Policy, allowCompact bool) (doma
 		if err != nil {
 			return domainMatcher{}, err
 		}
-		result.ordered = append(result.ordered, domainActionRule{action: rule.Action, outageAction: rule.OutageAction, matcher: matcher})
+		result.ordered = append(result.ordered, domainActionRule{action: rule.Action, outageAction: rule.OutageAction,
+			pool: rule.PoolID, fallbackToList: rule.FallbackToList, graph: rule.GraphPath, matcher: matcher})
 	}
 	for _, domain := range policy.DirectDomains {
 		addSuffix(domain)
@@ -585,11 +740,22 @@ func (compiler *matcherCompiler) compile(policy Policy, allowCompact bool) (doma
 const compactDomainThreshold = 256
 
 func (m domainMatcher) matches(name string) bool {
+	if rule, found := m.matchingRule(name); found {
+		return rule.action == "direct"
+	}
+	return m.unmatchedWAN || m.matchesDomains(name)
+}
+
+func (m domainMatcher) matchingRule(name string) (domainActionRule, bool) {
 	for _, rule := range m.ordered {
 		if rule.matcher.matches(name) {
-			return rule.action == "direct"
+			return rule, true
 		}
 	}
+	return domainActionRule{}, false
+}
+
+func (m domainMatcher) matchesDomains(name string) bool {
 	for _, asset := range m.assets {
 		if asset.MatchAny(name) {
 			return true
@@ -727,7 +893,7 @@ func (s *server) readState() {
 			continue
 		}
 		policy := strings.TrimPrefix(tag, "resproxy-")
-		client := s.policyProxies[policy]
+		client := s.currentProfileTopology().clients[policy]
 		if client == nil && policy == s.config.DefaultPolicy {
 			client = s.proxy
 		}
@@ -757,7 +923,21 @@ func (s *server) policyFor(source netip.Addr) string {
 }
 
 func (s *server) policyForSource(source netip.Addr) (string, bool) {
+	s.matcherMu.RLock()
+	defer s.matcherMu.RUnlock()
+	return s.policyForSourceLocked(source)
+}
+
+func (s *server) policyForSourceLocked(source netip.Addr) (string, bool) {
 	policy := s.config.DefaultPolicy
+	if s.assignments != nil {
+		for _, item := range s.assignments.prefixes {
+			if item.prefix.Contains(source.Unmap()) {
+				return item.id, true
+			}
+		}
+		return policy, s.assignments.common
+	}
 	for _, item := range s.prefixes {
 		if item.prefix.Contains(source.Unmap()) {
 			return item.id, true
@@ -767,7 +947,7 @@ func (s *server) policyForSource(source netip.Addr) (string, bool) {
 		return policy, true // Legacy callers provide one implicit common policy.
 	}
 	for _, item := range s.config.Policies {
-		if len(item.SourceCIDRs) == 0 {
+		if !item.EgressPool && len(item.SourceCIDRs)+len(item.SourceMACs) == 0 {
 			return policy, true
 		}
 	}
@@ -777,26 +957,124 @@ func (s *server) policyForSource(source netip.Addr) (string, bool) {
 // DNS honors the first applicable domain rule, including strict proxy rules
 // preceding a broader WAN-fallback rule. Stale health cannot authorize WAN.
 func (s *server) useRuleWAN(policy, name string) bool {
+	_, _, fallback := s.ruleDNSRoute(policy, name)
+	return fallback
+}
+
+func (s *server) ruleDNSRoute(policy, name string) (target string, direct, fallback bool) {
+	target, direct, fallback, permission := s.matchDNSRoute(policy, name)
+	if permission == graphDNSWAN {
+		fallback = s.graphRuleWAN(target)
+	} else if permission == legacyDNSWAN {
+		fallback = s.liveRuleWAN(target)
+	}
+	return target, direct, fallback
+}
+
+type dnsWANPermission uint8
+
+const (
+	noDNSWAN dnsWANPermission = iota
+	legacyDNSWAN
+	graphDNSWAN
+)
+
+// Keep configured permission separate from the route observed by the DNS
+// request. In particular, a selector can enter WAN fallback during lookup.
+func (s *server) matchDNSRoute(policy, name string) (target string, direct, fallback bool, permission dnsWANPermission) {
+	s.matcherMu.RLock()
+	defer s.matcherMu.RUnlock()
+	return s.matchDNSRouteLocked(policy, name)
+}
+
+func (s *server) matchDNSRouteLocked(policy, name string) (target string, direct, fallback bool, permission dnsWANPermission) {
+	m := s.matchers[policy]
+	rule, found := m.matchingRule(name)
+	if !found && m.commonPolicy != "" {
+		policy = m.commonPolicy
+		m = s.matchers[policy]
+		rule, found = m.matchingRule(name)
+	}
+	if !found {
+		direct = m.unmatchedWAN || m.matchesDomains(name)
+	}
+	target, fallback = policy, m.proxyWAN
+	if found {
+		if rule.action == "block" {
+			return blockedByRule, false, false, noDNSWAN
+		}
+		direct = rule.action == "direct"
+		if rule.graph != "" {
+			return rule.graph, false, false, graphWANPermission(rule.outageAction == "wan")
+		}
+		if rule.pool != "" {
+			target, fallback = rule.pool, rule.outageAction == "wan"
+			if rule.fallbackToList {
+				if s.config.Routes == nil {
+					return target, direct, false, noDNSWAN
+				}
+				useList, useWAN := s.config.Routes.PoolFallback(target, policy, fallback)
+				if useList {
+					return policy, false, false, noDNSWAN
+				}
+				return target, false, useWAN, noDNSWAN
+			}
+		} else {
+			fallback = fallback || rule.outageAction == "wan"
+		}
+	} else if !direct {
+		if m.defaultPoolGraph != "" {
+			return m.defaultPoolGraph, false, false, graphWANPermission(m.defaultPoolWAN)
+		}
+		if m.defaultPool != "" {
+			target, fallback = m.defaultPool, m.defaultPoolWAN
+		}
+		if m.defaultPool == "" && m.graph != "" {
+			return m.graph, false, false, graphWANPermission(fallback)
+		}
+	}
+	if !direct && fallback {
+		permission = legacyDNSWAN
+	}
+	return target, direct, false, permission
+}
+
+func graphWANPermission(allowed bool) dnsWANPermission {
+	if allowed {
+		return graphDNSWAN
+	}
+	return noDNSWAN
+}
+
+func graphStampIsWAN(stamp dnsroute.Stamp) bool {
+	return stamp.Tag == "direct-wan" && stamp.Epoch != 0 && stamp.CoreID != ""
+}
+
+func (s *server) graphRuleWAN(policy string) bool {
+	if s.config.Routes == nil {
+		return false
+	}
+	active := false
+	s.config.Routes.Read("resproxy-"+policy, func(stamp dnsroute.Stamp) {
+		active = graphStampIsWAN(stamp)
+	})
+	return active
+}
+
+func (s *server) liveRuleWAN(policy string) bool {
+	if s.config.Routes != nil {
+		// The two observed selectors already prove WAN fallback on this core.
+		// The independently written status file may lag behind cold start.
+		return s.config.Routes.WANFallbackActive(policy)
+	}
 	s.stateMu.RLock()
 	active := s.stateValid && s.ruleWANActive["resproxy-"+policy]
 	s.stateMu.RUnlock()
-	if !active {
-		return false
-	}
-	s.matcherMu.RLock()
-	defer s.matcherMu.RUnlock()
-	if s.matchers[policy].proxyWAN {
-		return true
-	}
-	for _, rule := range s.matchers[policy].ordered {
-		if rule.matcher.matches(name) {
-			return rule.action == "proxy" && rule.outageAction == "wan"
-		}
-	}
-	return false
+	return active
 }
 
 func (s *server) serveUDP(ctx context.Context, conn net.PacketConn) {
+	scope := s.currentProfileTopology().scopes[int(addrPort(conn.LocalAddr()).Port())]
 	var packet [maxDNSRelayPayload + maxDNSRelayHeader + 1]byte
 	for {
 		// Backpressure is based on a RAM budget, not a fixed client count.
@@ -839,8 +1117,13 @@ func (s *server) serveUDP(ctx context.Context, conn net.PacketConn) {
 			}
 			continue
 		}
-		s.resolveAsyncPeer(ctx, query, peer, ingress, func(response []byte) {
+		s.resolveAsyncPeerForPolicy(ctx, query, peer, ingress, scope, func(response []byte) {
 			if len(response) != 0 {
+				// The internal Xray relay uses datagrams even for framed LAN
+				// TCP requests. Only genuine client UDP has an advertised limit.
+				if ingress != ingressRelayTCP {
+					response = limitUDPResponse(query, response)
+				}
 				reply(response)
 			}
 		}, origin)
@@ -900,6 +1183,7 @@ func (s *server) serveTCP(ctx context.Context, listener net.Listener) {
 }
 
 func (s *server) handleTCP(ctx context.Context, conn net.Conn) {
+	scope := s.currentProfileTopology().scopes[int(addrPort(conn.LocalAddr()).Port())]
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	for ctx.Err() == nil {
@@ -916,7 +1200,13 @@ func (s *server) handleTCP(ctx context.Context, conn net.Conn) {
 		if _, err := io.ReadFull(conn, query); err != nil {
 			return
 		}
-		response := s.resolvePeer(ctx, query, addrPort(conn.RemoteAddr()), ingressTCP)
+		if ctx.Err() != nil {
+			return
+		}
+		response := s.resolvePeerForPolicy(ctx, query, addrPort(conn.RemoteAddr()), ingressTCP, scope)
+		if ctx.Err() != nil {
+			return
+		}
 		if len(response) == 0 {
 			continue // An ignored message produces no TCP frame, even an empty one.
 		}
@@ -937,8 +1227,12 @@ func (s *server) resolveIngress(ctx context.Context, query []byte, source netip.
 }
 
 func (s *server) resolvePeer(ctx context.Context, query []byte, peer netip.AddrPort, ingress dnsIngress) []byte {
+	return s.resolvePeerForPolicy(ctx, query, peer, ingress, "")
+}
+
+func (s *server) resolvePeerForPolicy(ctx context.Context, query []byte, peer netip.AddrPort, ingress dnsIngress, scope string) []byte {
 	response := make(chan []byte, 1)
-	s.resolveAsyncPeer(ctx, query, peer, ingress, func(body []byte) { response <- body })
+	s.resolveAsyncPeerForPolicy(ctx, query, peer, ingress, scope, func(body []byte) { response <- body }, relayOrigin{})
 	return <-response
 }
 
@@ -951,14 +1245,31 @@ func (s *server) resolveAsyncIngress(ctx context.Context, query []byte, source n
 }
 
 func (s *server) resolveAsyncPeer(ctx context.Context, query []byte, peer netip.AddrPort, ingress dnsIngress, done func([]byte), origins ...relayOrigin) {
-	source := peer.Addr()
-	s.activeQueries.Add(1)
-	finish := func(body []byte) { s.activeQueries.Add(-1); done(body) }
-	s.queries.Add(1)
 	var origin relayOrigin
 	if len(origins) > 0 {
 		origin = origins[0]
 	}
+	s.resolveAsyncPeerForPolicy(ctx, query, peer, ingress, "", done, origin)
+}
+
+func (s *server) resolveAsyncPeerForPolicy(ctx context.Context, query []byte, peer netip.AddrPort, ingress dnsIngress, scope string, done func([]byte), origin relayOrigin) {
+	source := peer.Addr()
+	s.activeQueries.Add(1)
+	var releaseRoute func()
+	var verifyAssignment func() bool
+	finish := func(body []byte) {
+		if releaseRoute != nil {
+			releaseRoute()
+		}
+		s.activeQueries.Add(-1)
+		if body != nil && verifyAssignment != nil && !verifyAssignment() {
+			s.queryFailed()
+			s.failureRouteChanged.Add(1)
+			body = servfail(query)
+		}
+		done(body)
+	}
+	s.queries.Add(1)
 	if origin.stage != 0 && origin.checked && !origin.match {
 		s.queryFailed()
 		s.failureRelay.Add(1)
@@ -987,6 +1298,16 @@ func (s *server) resolveAsyncPeer(ctx context.Context, query []byte, peer netip.
 		finish(response)
 		return
 	}
+	var scopedAssignment dnsAssignment
+	if scope != "" {
+		scopedAssignment = s.currentAssignment(source, scope)
+		if scopedAssignment.blocked {
+			s.queryFailed()
+			s.failureRouteBlocked.Add(1)
+			finish(servfail(query))
+			return
+		}
+	}
 	opcode := query[2] >> 3 & 15
 	if opcode == 1 || opcode == 2 {
 		// IQUERY is obsolete (RFC 3425); this resolver does not implement
@@ -1003,8 +1324,18 @@ func (s *server) resolveAsyncPeer(ctx context.Context, query []byte, peer netip.
 		return
 	}
 	if isLocalName(name) {
+		if scope != "" {
+			verifyAssignment = func() bool { return s.currentAssignment(source, scope) == scopedAssignment }
+		}
 		s.localUse.Add(1)
-		err := s.requests().submit(ctx, "local", "local:"+string(query[2:]), query, func(lookupCtx context.Context) ([]byte, error) { return s.askLocal(lookupCtx, query) }, func(body []byte, err error) {
+		err := s.requests().submit(ctx, "local", "local:"+string(query[2:]), query, func(lookupCtx context.Context) ([]byte, error) {
+			return exchangeLocalDNS(lookupCtx, "127.0.0.1:53", query)
+		}, func(body []byte, err error) {
+			var canceled canceledDNSRecipient
+			if errors.As(err, &canceled) {
+				finish(body)
+				return
+			}
 			if err != nil {
 				s.queryFailed()
 				s.failureLocal.Add(1)
@@ -1018,11 +1349,16 @@ func (s *server) resolveAsyncPeer(ctx context.Context, query []byte, peer netip.
 		}
 		return
 	}
-	policy, assigned := s.policyForSource(source)
-	routerQuery := source.IsLoopback()
-	directRule := routerQuery || !assigned || s.matchesDirect(policy, name)
-	fallback := !directRule && (s.useRuleWAN(policy, name))
+	assignment, policy, directRule, fallback, permission := s.authorizeDNS(source, scope, name)
+	if policy == blockedByRule {
+		s.queryFailed()
+		s.failureRouteBlocked.Add(1)
+		finish(servfail(query))
+		return
+	}
+	verifyAssignment = func() bool { return s.currentAssignment(source, scope) == assignment }
 	viaWAN := directRule || fallback
+	resolvers := s.resolvers()
 	// Authorization happens before cache lookup. Every permitted WAN query
 	// uses this server's same immutable resolver and direct transport, so
 	// devices and policies can share its cache and pending lookup. Proxy
@@ -1030,23 +1366,37 @@ func (s *server) resolveAsyncPeer(ctx context.Context, query []byte, peer netip.
 	var key, selected string
 	var routeStamp dnsroute.Stamp
 	var routeClient *http.Client
+	var pinnedRoute *pinnedRouteOwner
 	var routeCached []byte
 	var wanSnapshot *wanDNSSnapshot
+	if !viaWAN && s.config.Routes != nil {
+		key, routeClient, routeStamp, routeCached, pinnedRoute, releaseRoute = s.routeLookup(policy, query, resolvers.proxyRevision)
+		if routeClient == nil {
+			viaWAN = permission == graphDNSWAN && graphStampIsWAN(routeStamp) ||
+				permission == legacyDNSWAN && routeStamp.Tag == "block" && s.liveRuleWAN(policy)
+		}
+	} else if !viaWAN && permission == legacyDNSWAN {
+		viaWAN = s.liveRuleWAN(policy)
+	}
 	managedRoute := !viaWAN && s.config.Routes != nil
 	if viaWAN {
-		key = "wan:" + string(query[2:])
-		if s.wanDNS != nil {
+		key = "wan:" + resolvers.wanRevision + string(query[2:])
+		if resolvers.directURL == WANResolverURL && s.wanDNS != nil {
 			wanSnapshot = s.wanDNS.current.Load()
 			if wanSnapshot == nil || len(wanSnapshot.servers) == 0 {
+				reason := wanDNSStatusUnavailable
+				if wanSnapshot != nil {
+					reason = wanSnapshot.unavailable
+				}
+				s.wanDNSUnavailable[reason].Add(1)
 				s.queryFailed()
 				s.failureEndpoint.Add(1)
 				finish(servfail(query))
 				return
 			}
-			key = "wan:" + wanSnapshot.key + ":" + string(query[2:])
+			key = "wan:" + resolvers.wanRevision + wanSnapshot.key + ":" + string(query[2:])
 		}
 	} else if managedRoute {
-		key, routeClient, routeStamp, routeCached = s.routeLookup(policy, query)
 		if routeClient == nil {
 			s.queryFailed()
 			if routeStamp.Tag == "block" || routeStamp.Tag == "direct-wan" {
@@ -1061,7 +1411,7 @@ func (s *server) resolveAsyncPeer(ctx context.Context, query []byte, peer netip.
 		s.stateMu.RLock()
 		selected = s.proxySelections["resproxy-"+policy]
 		s.stateMu.RUnlock()
-		key = "proxy:" + policy + ":" + selected + ":" + string(query[2:])
+		key = "proxy:" + policy + ":" + selected + ":" + resolvers.proxyRevision + string(query[2:])
 	}
 	var cached []byte
 	if managedRoute {
@@ -1074,19 +1424,19 @@ func (s *server) resolveAsyncPeer(ctx context.Context, query []byte, peer netip.
 		finish(cached)
 		return
 	}
-	client, endpoint := s.proxy, s.config.ProxyURL
-	if specific := s.policyProxies[policy]; specific != nil {
+	client, endpoint := s.proxy, resolvers.proxyURL
+	if specific := s.currentProfileTopology().clients[policy]; specific != nil {
 		client = specific
 	}
 	if managedRoute {
 		client = routeClient
 	}
 	proxyPort := s.config.ProxyPort
-	if specific := s.config.PolicyProxyPorts[policy]; specific != 0 {
+	if specific := s.proxyPolicyPort(policy); specific != 0 {
 		proxyPort = specific
 	}
 	if viaWAN {
-		client, endpoint = s.direct, s.config.DirectURL
+		client, endpoint = resolvers.direct, resolvers.directURL
 		if directRule {
 			s.directUse.Add(1)
 		} else {
@@ -1095,15 +1445,23 @@ func (s *server) resolveAsyncPeer(ctx context.Context, query []byte, peer netip.
 	} else {
 		s.proxyUse.Add(1)
 	}
-	parsed, err := ParseEndpoint(endpoint, viaWAN)
-	if err != nil {
-		s.queryFailed()
-		s.failureEndpoint.Add(1)
-		finish(servfail(query))
-		return
+	var parsed Endpoint
+	var vpnDNS *systemVPNUpstreams
+	if pinnedRoute != nil {
+		vpnDNS = pinnedRoute.systemVPN
+	}
+	if vpnDNS == nil {
+		var err error
+		parsed, err = ParseEndpoint(endpoint, viaWAN)
+		if err != nil {
+			s.queryFailed()
+			s.failureEndpoint.Add(1)
+			finish(servfail(query))
+			return
+		}
 	}
 	diagnosticProtocol := parsed.Protocol
-	if diagnosticProtocol == "wan" {
+	if diagnosticProtocol == "wan" || vpnDNS != nil {
 		diagnosticProtocol = "udp"
 	}
 	// Listener jobs share the service context and upstream's five-second
@@ -1114,10 +1472,19 @@ func (s *server) resolveAsyncPeer(ctx context.Context, query []byte, peer netip.
 	if !viaWAN {
 		path = "proxy:" + policy
 	}
-	err = s.requests().submit(ctx, path, key, query, func(lookupCtx context.Context) ([]byte, error) {
+	var exactPath *dnsroute.PinnedPath
+	if pinnedRoute != nil {
+		exactPath = pinnedRoute.path
+	}
+	err := s.requests().submitPinned(ctx, path, key, query, func(lookupCtx context.Context) ([]byte, error) {
+		if !verifyAssignment() {
+			return nil, errDNSRouteChanged
+		}
 		var cached []byte
 		if managedRoute {
-			if !s.routeCurrent(policy, routeStamp, func() { cached = s.cached(key, query[:2]) }) {
+			if pinnedRoute != nil {
+				cached = s.cached(key, query[:2])
+			} else if !s.routeCurrent(policy, routeStamp, func() { cached = s.cached(key, query[:2]) }) {
 				return nil, errDNSRouteChanged
 			}
 		} else {
@@ -1129,20 +1496,25 @@ func (s *server) resolveAsyncPeer(ctx context.Context, query []byte, peer netip.
 		var body []byte
 		var err error
 		s.upstreamExchanges.Add(1)
-		if parsed.Protocol == "doh" {
+		if vpnDNS != nil {
+			body, err = vpnDNS.exchange(lookupCtx, query)
+		} else if parsed.Protocol == "doh" {
 			body, err = exchangeDoH(lookupCtx, client, endpoint, query)
 		} else if parsed.Protocol == "wan" {
 			body, err = exchangeWANDNS(lookupCtx, wanSnapshot, query)
 		} else if parsed.Protocol == "dns" {
-			body, err = exchangeAutomaticDNS(lookupCtx, parsed, query, &s.directTCPPreferred)
+			body, err = exchangeAutomaticDNS(lookupCtx, parsed, query, resolvers.directTCP)
 		} else {
-			if viaWAN && s.directAddress != "" {
-				parsed.Address = s.directAddress
+			if viaWAN && resolvers.directAddress != "" {
+				parsed.Address = resolvers.directAddress
 			}
 			body, err = exchangeWire(lookupCtx, parsed, query, viaWAN, proxyPort)
 		}
 		if err != nil {
-			s.upstreamErrors.record(viaWAN, diagnosticProtocol, err, query)
+			if errors.Is(err, errDNSRouteChanged) || pinnedRoute != nil && pinnedRoute.path.Context().Err() != nil {
+				return nil, errDNSRouteChanged
+			}
+			s.recordUpstreamRouteFailure(viaWAN, diagnosticProtocol, err, query, policy, routeStamp, pinnedRoute, wanSnapshot)
 			var timeout *upstreamTimeoutPhase
 			if errors.As(err, &timeout) && timeout.phase >= 0 && timeout.phase < len(s.upstreamTimeoutPhases) {
 				s.upstreamTimeoutPhases[timeout.phase].Add(1)
@@ -1150,13 +1522,14 @@ func (s *server) resolveAsyncPeer(ctx context.Context, query []byte, peer netip.
 			return nil, err
 		}
 		if !matchingQuestion(query, body) {
-			s.upstreamErrors.record(viaWAN, diagnosticProtocol, errDNSResponseMismatch, query)
+			s.recordUpstreamRouteFailure(viaWAN, diagnosticProtocol, errDNSResponseMismatch, query, policy, routeStamp, pinnedRoute, wanSnapshot)
 			return nil, errDNSResponseMismatch
 		}
+		fields, ttl := responseTTLs(body, 0)
 		if managedRoute {
 			s.routeCurrent(policy, routeStamp, func() {
 				if lookupCtx.Err() == nil {
-					s.remember(key, body)
+					s.storeResponse(key, body, fields, ttl)
 				}
 			})
 			return body, nil
@@ -1168,10 +1541,18 @@ func (s *server) resolveAsyncPeer(ctx context.Context, query []byte, peer netip.
 			s.stateMu.RUnlock()
 		}
 		if current && lookupCtx.Err() == nil {
-			s.remember(key, body)
+			s.storeResponse(key, body, fields, ttl)
 		}
 		return body, nil
 	}, func(body []byte, err error) {
+		var canceled canceledDNSRecipient
+		if errors.As(err, &canceled) {
+			finish(body)
+			return
+		}
+		if err != nil && pinnedRoute != nil && pinnedRoute.path.Context().Err() != nil {
+			err = errDNSRouteChanged
+		}
 		if err != nil {
 			s.queryFailed()
 			if errors.Is(err, errDNSQueued) {
@@ -1197,10 +1578,14 @@ func (s *server) resolveAsyncPeer(ctx context.Context, query []byte, peer netip.
 			}
 		}
 		finish(body)
-	})
+	}, exactPath)
 	if err != nil {
 		s.queryFailed()
-		s.failureSubmission.Add(1)
+		if pinnedRoute != nil && pinnedRoute.path.Context().Err() != nil {
+			s.failureRouteChanged.Add(1)
+		} else {
+			s.failureSubmission.Add(1)
+		}
 		finish(servfail(query))
 	}
 }
@@ -1221,7 +1606,13 @@ func exchangeWire(ctx context.Context, endpoint Endpoint, query []byte, direct b
 	return exchangeWireAttempt(ctx, endpoint, query, direct, proxyPort, true)
 }
 
-func exchangeWireAttempt(ctx context.Context, endpoint Endpoint, query []byte, direct bool, proxyPort int, tcpOnTruncation bool) (result []byte, resultErr error) {
+func exchangeWireAttempt(ctx context.Context, endpoint Endpoint, query []byte, direct bool, proxyPort int, tcpOnTruncation bool) ([]byte, error) {
+	return exchangeWireWithDial(ctx, endpoint, query, direct, proxyPort, tcpOnTruncation, nil)
+}
+
+func exchangeWireWithDial(ctx context.Context, endpoint Endpoint, query []byte, direct bool, proxyPort int, tcpOnTruncation bool,
+	dial func(context.Context, string, string) (net.Conn, error),
+) (result []byte, resultErr error) {
 	if endpoint.Protocol == "dns" {
 		if !direct {
 			return nil, errors.New("automatic UDP/TCP DNS requires a WAN path")
@@ -1254,11 +1645,16 @@ func exchangeWireAttempt(ctx context.Context, endpoint Endpoint, query []byte, d
 		if endpoint.Protocol == "udp" {
 			network = "udp"
 		}
-		dialer := &net.Dialer{}
-		if endpoint.Interface != "" {
-			dialer.Control = bindWANInterface(endpoint.Interface)
+		if dial == nil {
+			dialer := &net.Dialer{}
+			if endpoint.InterfaceIndex > 0 {
+				dialer.Control = bindDNSInterfaceIndex(requestCtx, endpoint)
+			} else if endpoint.Interface != "" {
+				dialer.Control = bindWANInterface(endpoint.Interface)
+			}
+			dial = dialer.DialContext
 		}
-		conn, err = dialer.DialContext(requestCtx, network, endpoint.Address)
+		conn, err = dial(requestCtx, network, endpoint.Address)
 	} else {
 		conn, err = dialProxyConnect(requestCtx, proxyPort, endpoint.Address)
 	}
@@ -1319,72 +1715,15 @@ func exchangeWireAttempt(ctx context.Context, endpoint Endpoint, query []byte, d
 }
 
 func dialProxyConnect(ctx context.Context, port int, address string) (net.Conn, error) {
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", fmt.Sprint(port)))
+	headers, err := pinnedPathHeaders(ctx)
 	if err != nil {
 		return nil, err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
+	conn, err := dnsroute.DialConnect(ctx, port, address, headers)
+	if errors.Is(err, dnsroute.ErrPinnedConnect) {
+		return nil, errDNSRouteChanged
 	}
-	if _, err := fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", address, address); err != nil {
-		conn.Close()
-		return nil, err
-	}
-	response, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
-	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-	if response.StatusCode != http.StatusOK {
-		response.Body.Close()
-		conn.Close()
-		return nil, fmt.Errorf("Xray DNS CONNECT returned %d", response.StatusCode)
-	}
-	return conn, nil
-}
-
-func answerTTLs(message []byte) ([]ttlField, uint32, bool) {
-	if len(message) < 12 || message[3]&0x0f != 0 || binary.BigEndian.Uint16(message[4:6]) != 1 {
-		return nil, 0, false
-	}
-	answers := int(binary.BigEndian.Uint16(message[6:8]))
-	if answers == 0 || answers > 128 {
-		return nil, 0, false
-	}
-	records := answers + int(binary.BigEndian.Uint16(message[8:10])) + int(binary.BigEndian.Uint16(message[10:12]))
-	if records > 384 {
-		return nil, 0, false
-	}
-	offset, ok := skipName(message, 12)
-	if !ok || offset+4 > len(message) {
-		return nil, 0, false
-	}
-	offset += 4
-	fields := make([]ttlField, 0, records)
-	minimum := uint32(^uint32(0))
-	for i := 0; i < records; i++ {
-		offset, ok = skipName(message, offset)
-		if !ok || offset+10 > len(message) {
-			return nil, 0, false
-		}
-		// OPT's TTL word contains EDNS version/flags, not a cache lifetime.
-		// Every other section ages with the answer and can shorten its lifetime.
-		if binary.BigEndian.Uint16(message[offset:offset+2]) != 41 {
-			ttl := binary.BigEndian.Uint32(message[offset+4 : offset+8])
-			if ttl < minimum {
-				minimum = ttl
-			}
-			fields = append(fields, ttlField{offset: offset + 4, value: ttl})
-		}
-		rdLength := int(binary.BigEndian.Uint16(message[offset+8 : offset+10]))
-		offset += 10 + rdLength
-		if offset > len(message) {
-			return nil, 0, false
-		}
-	}
-	return fields, minimum, len(fields) != 0
+	return conn, err
 }
 
 func skipName(message []byte, offset int) (int, bool) {
@@ -1405,25 +1744,22 @@ func skipName(message []byte, offset int) (int, bool) {
 	return 0, false
 }
 
-func (s *server) askLocal(ctx context.Context, query []byte) ([]byte, error) {
-	dialer := net.Dialer{Timeout: time.Second}
-	conn, err := dialer.DialContext(ctx, "udp", "127.0.0.1:53")
+func exchangeLocalDNS(ctx context.Context, address string, query []byte) ([]byte, error) {
+	ctx, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	// dnsmasq may truncate a large local answer as well. Resolve it once over
+	// TCP before applying the LAN client's own transport limit.
+	response, err := exchangeWire(ctx, Endpoint{Protocol: "udp", Address: address}, query, true, 0)
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close()
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
-	if _, err := conn.Write(query); err != nil {
-		return nil, err
-	}
-	buffer := make([]byte, maxDNSMessage)
-	n, err := conn.Read(buffer)
-	if err != nil || !matchingQuestion(query, buffer[:n]) {
+	if !matchingQuestion(query, response) {
 		return nil, errors.New("invalid local DNS response")
 	}
-	return buffer[:n], nil
+	if binary.BigEndian.Uint16(response[8:]) != 0 {
+		responseTTLs(response, 0)
+	}
+	return response, nil
 }
 
 func addrIP(address net.Addr) netip.Addr {

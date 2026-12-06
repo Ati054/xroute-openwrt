@@ -95,6 +95,9 @@ func lockIsolatedMutation(ctx context.Context) error {
 }
 
 func (runtime *xraySelectorRuntime) retireIsolatedProbe(ctx context.Context) error {
+	if runtime.opts.CoreScope != nil {
+		return runtime.closeOwnedProbeSessions(ctx)
+	}
 	if runtime.probeRuntimeTag == "" {
 		return nil
 	}

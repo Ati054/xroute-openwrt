@@ -2,6 +2,7 @@ package command
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/xtls/xray-core/common"
@@ -11,6 +12,8 @@ import (
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/features/stats"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // routingServer is an implementation of RoutingService.
@@ -48,6 +51,17 @@ func (s *routingServer) GetBalancerInfo(ctx context.Context, request *GetBalance
 }
 
 func (s *routingServer) OverrideBalancerTarget(ctx context.Context, request *OverrideBalancerTargetRequest) (*OverrideBalancerTargetResponse, error) {
+	if strings.HasPrefix(request.Target, "xroute-owned-") {
+		return nil, status.Error(codes.FailedPrecondition, "owned path requires scoped selection")
+	}
+	if contextual, ok := s.router.(interface {
+		SetOverrideTargetContext(context.Context, string, string) error
+	}); ok {
+		return &OverrideBalancerTargetResponse{}, contextual.SetOverrideTargetContext(ctx, request.BalancerTag, request.Target)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if bo, ok := s.router.(routing.BalancerOverrider); ok {
 		return &OverrideBalancerTargetResponse{}, bo.SetOverrideTarget(request.BalancerTag, request.Target)
 	}
@@ -110,7 +124,14 @@ func (s *routingServer) TestRoute(ctx context.Context, request *TestRouteRequest
 		ctx, _ := context.WithTimeout(context.Background(), 4*time.Second)
 		s.routingStats.Publish(ctx, route)
 	}
-	return AsProtobufMessage(request.FieldSelectors)(route), nil
+	result := AsProtobufMessage(request.FieldSelectors)(route)
+	if tag := route.GetRuleTag(); tag != "" {
+		if result.Attributes == nil {
+			result.Attributes = make(map[string]string, 1)
+		}
+		result.Attributes["xroute.rule"] = tag
+	}
+	return result, nil
 }
 
 func (s *routingServer) SubscribeRoutingStats(request *SubscribeRoutingStatsRequest, stream RoutingService_SubscribeRoutingStatsServer) error {

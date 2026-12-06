@@ -24,6 +24,20 @@ type subscriptionParseError struct {
 
 func (failure *subscriptionParseError) Error() string { return failure.message }
 
+// FailureDiagnostic returns only trusted codes or numeric HTTP status for the
+// router journal. Never return error text originating in a private feed.
+func FailureDiagnostic(err error) string {
+	var httpFailure *HTTPError
+	if errors.As(err, &httpFailure) {
+		return httpFailure.Error()
+	}
+	var parseFailure *subscriptionParseError
+	if errors.As(err, &parseFailure) {
+		return "subscription import rejected (" + parseFailure.code + ")"
+	}
+	return "subscription refresh did not complete"
+}
+
 // ParseStats contains counts only; never retain links, labels or credentials.
 type ParseStats struct {
 	Invalid     int
@@ -84,6 +98,9 @@ func parseProxySubscriptionTo(body []byte, maxNodes int, validate func(map[strin
 	index := 0
 	for _, line := range strings.Split(strings.ReplaceAll(text, "\r", "\n"), "\n") {
 		link := strings.TrimSpace(line)
+		if strings.HasPrefix(link, "#") {
+			continue
+		}
 		if !supportedProxyLink(strings.ToLower(link)) {
 			if strings.Contains(link, "://") {
 				stats.Unsupported++
@@ -108,6 +125,10 @@ func parseProxySubscriptionTo(body []byte, maxNodes int, validate func(map[strin
 			node, err = parseSubscriptionTrojanLink(link, index)
 		case "ss":
 			node, err = parseSubscriptionSSLink(link, index)
+		case "wireguard":
+			node, err = parseWireGuardLink(link, index)
+		case "http", "https", "socks", "socks5":
+			node, err = parseSubscriptionForwardProxyLink(link, index)
 		}
 		if err != nil {
 			stats.Invalid++
@@ -135,7 +156,7 @@ func parseProxySubscriptionTo(body []byte, maxNodes int, validate func(map[strin
 
 func containsProxyScheme(value string) bool {
 	lower := strings.ToLower(value)
-	for _, scheme := range []string{"vless://", "hysteria2://", "hy2://", "vmess://", "trojan://", "ss://"} {
+	for _, scheme := range proxyLinkSchemes {
 		if strings.Contains(lower, scheme) {
 			return true
 		}
@@ -154,19 +175,18 @@ func decodeSubscriptionBase64(value string) ([]byte, error) {
 }
 
 func parseSubscriptionVLESSLink(link string, index int) (map[string]any, error) {
-	node, uuid, err := parseProviderVLESSLink(link, "node")
+	node, err := parseVLESSSubscriptionNode(link)
 	if err != nil {
 		return nil, &subscriptionParseError{code: "invalid_node", message: err.Error()}
 	}
 	delete(node, "subscription_reserve_id")
 	delete(node, "subscription_id")
-	node["_uuid"] = uuid
 	decorateSubscriptionNode(node, link, index)
 	return node, nil
 }
 
 func parseSubscriptionHysteria2Link(link string, index int) (map[string]any, error) {
-	parsed, err := url.Parse(link)
+	parsed, authorityPorts, err := hysteriaLinkURL(link)
 	if err != nil || parsed.User == nil {
 		return nil, &subscriptionParseError{code: "invalid_node", message: "Subscription contains an invalid Hysteria 2 link."}
 	}
@@ -175,10 +195,6 @@ func parseSubscriptionHysteria2Link(link string, index int) (map[string]any, err
 		return nil, &subscriptionParseError{code: "invalid_node", message: "Hysteria 2 link has an invalid scheme."}
 	}
 	hostname := parsed.Hostname()
-	port, portErr := strconv.Atoi(parsed.Port())
-	if portErr != nil || port < 1 || port > 65535 || !validReserveHost(hostname) {
-		return nil, &subscriptionParseError{code: "invalid_node", message: "Hysteria 2 link is missing a valid server or port."}
-	}
 	password := parsed.User.Username()
 	if suffix, exists := parsed.User.Password(); exists {
 		password += ":" + suffix
@@ -189,6 +205,14 @@ func parseSubscriptionHysteria2Link(link string, index int) (map[string]any, err
 	query, err := url.ParseQuery(parsed.RawQuery)
 	if err != nil {
 		return nil, &subscriptionParseError{code: "invalid_node", message: "Hysteria 2 query is invalid."}
+	}
+	hop, hoppingPort, err := hysteriaHopSettings(query, authorityPorts)
+	if err != nil {
+		return nil, err
+	}
+	port, portErr := strconv.Atoi(firstNonEmpty(hoppingPort, parsed.Port(), "443"))
+	if portErr != nil || port < 1 || port > 65535 || !validReserveHost(hostname) {
+		return nil, &subscriptionParseError{code: "invalid_node", message: "Hysteria 2 link is missing a valid server or port."}
 	}
 	one := func(name, fallback string) string {
 		if values := query[name]; len(values) > 0 {
@@ -259,6 +283,9 @@ func parseSubscriptionHysteria2Link(link string, index int) (map[string]any, err
 		}
 		node["obfs"] = map[string]any{"type": "salamander"}
 		node["_obfs_password"] = obfsPassword
+	}
+	if hop != nil {
+		node["udp_hop"] = hop
 	}
 	setSubscriptionNodeID(node, index)
 	return node, nil
@@ -399,8 +426,10 @@ func deduplicateSubscriptionNodeIDs(nodes []map[string]any) {
 	}
 }
 
+var proxyLinkSchemes = []string{"vless://", "hysteria2://", "hy2://", "vmess://", "trojan://", "ss://", "http://", "https://", "socks://", "socks5://", "wireguard://"}
+
 func supportedProxyLink(value string) bool {
-	for _, scheme := range []string{"vless://", "hysteria2://", "hy2://", "vmess://", "trojan://", "ss://"} {
+	for _, scheme := range proxyLinkSchemes {
 		if strings.HasPrefix(value, scheme) {
 			return true
 		}

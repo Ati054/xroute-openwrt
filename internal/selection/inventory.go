@@ -17,13 +17,16 @@ type Location struct {
 }
 
 type Choice struct {
-	ID           string `json:"id"`
-	Value        string `json:"value"`
-	Label        string `json:"label"`
-	Country      string `json:"country"`
-	City         string `json:"city"`
-	Subscription string `json:"subscription"`
-	Protocol     string `json:"protocol"`
+	ID                     string `json:"id"`
+	Value                  string `json:"value"`
+	Label                  string `json:"label"`
+	Country                string `json:"country"`
+	City                   string `json:"city"`
+	Subscription           string `json:"subscription"`
+	Protocol               string `json:"protocol"`
+	Transport              string `json:"transport,omitempty"`
+	HasTransit             bool   `json:"has_transit,omitempty"`
+	CascadeExitUnsupported bool   `json:"cascade_exit_unsupported,omitempty"`
 }
 
 type Inventory struct {
@@ -40,7 +43,13 @@ func PublicInventory(nodes []catalog.Node) Inventory {
 	for _, node := range nodes {
 		country := strings.ToUpper(node.Country)
 		if node.SelectionIdentity != "" {
-			result.Nodes = append(result.Nodes, Choice{ID: node.ID, Value: "location:" + node.SelectionIdentity, Label: node.Label, Country: country, City: node.City, Subscription: node.ProviderID, Protocol: node.Protocol})
+			choice := Choice{ID: node.ID, Value: "location:" + node.SelectionIdentity, Label: node.Label,
+				Country: country, City: node.City, Subscription: node.ProviderID, Protocol: node.Protocol,
+				HasTransit: node.HasTransit, CascadeExitUnsupported: node.CascadeExitUnsupported || node.Settings["plugin"] != nil}
+			if strings.EqualFold(node.Transport, "xdrive") {
+				choice.Transport = "xdrive"
+			}
+			result.Nodes = append(result.Nodes, choice)
 		}
 		if country == "" {
 			continue

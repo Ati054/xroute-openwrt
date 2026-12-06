@@ -20,6 +20,8 @@ type Manager struct {
 	taggedHandler    map[string]outbound.Handler
 	untaggedHandlers []outbound.Handler
 	running          bool
+	closed           bool
+	retiring         map[outbound.Handler]struct{}
 	tagsCache        *sync.Map
 }
 
@@ -28,6 +30,7 @@ func New(ctx context.Context, config *proxyman.OutboundConfig) (*Manager, error)
 	m := &Manager{
 		taggedHandler: make(map[string]outbound.Handler),
 		tagsCache:     &sync.Map{},
+		retiring:      make(map[outbound.Handler]struct{}),
 	}
 	return m, nil
 }
@@ -41,6 +44,9 @@ func (m *Manager) Type() interface{} {
 func (m *Manager) Start() error {
 	m.access.Lock()
 	defer m.access.Unlock()
+	if m.closed {
+		return errors.New("outbound manager is closed")
+	}
 
 	m.running = true
 
@@ -62,16 +68,26 @@ func (m *Manager) Start() error {
 // Close implements core.Feature
 func (m *Manager) Close() error {
 	m.access.Lock()
-	defer m.access.Unlock()
-
-	m.running = false
-
-	var errs []error
-	for _, h := range m.taggedHandler {
-		errs = append(errs, h.Close())
+	if m.closed {
+		m.access.Unlock()
+		return nil
 	}
-
-	for _, h := range m.untaggedHandlers {
+	m.closed = true
+	m.running = false
+	handlers := append([]outbound.Handler(nil), m.untaggedHandlers...)
+	for _, h := range m.taggedHandler {
+		handlers = append(handlers, h)
+	}
+	for h := range m.retiring {
+		handlers = append(handlers, h)
+	}
+	m.defaultHandler, m.taggedHandler, m.untaggedHandlers, m.retiring = nil, nil, nil, nil
+	m.tagsCache = &sync.Map{}
+	m.access.Unlock()
+	// Closing a proxy can wait for its producer/dialer. Those paths may need
+	// manager lookup to unwind, so no handler Close runs under the write lock.
+	var errs []error
+	for _, h := range handlers {
 		errs = append(errs, h.Close())
 	}
 
@@ -99,15 +115,38 @@ func (m *Manager) GetHandler(tag string) outbound.Handler {
 	return nil
 }
 
+func retainHandler(h outbound.Handler) (outbound.Handler, func()) {
+	if h == nil {
+		return nil, func() {}
+	}
+	if retained, ok := h.(outbound.RetainableHandler); ok {
+		release, live := retained.Retain()
+		if !live {
+			return nil, func() {}
+		}
+		return h, release
+	}
+	return h, func() {}
+}
+
+func (m *Manager) AcquireHandler(tag string) (outbound.Handler, func()) {
+	m.access.RLock()
+	defer m.access.RUnlock()
+	return retainHandler(m.taggedHandler[tag])
+}
+
+func (m *Manager) AcquireDefaultHandler() (outbound.Handler, func()) {
+	m.access.RLock()
+	defer m.access.RUnlock()
+	return retainHandler(m.defaultHandler)
+}
+
 // AddHandler implements outbound.Manager.
 func (m *Manager) AddHandler(ctx context.Context, handler outbound.Handler) error {
 	m.access.Lock()
 	defer m.access.Unlock()
-
-	m.tagsCache = &sync.Map{}
-
-	if m.defaultHandler == nil {
-		m.defaultHandler = handler
+	if m.closed {
+		return errors.New("outbound manager is closed")
 	}
 
 	tag := handler.Tag()
@@ -115,35 +154,89 @@ func (m *Manager) AddHandler(ctx context.Context, handler outbound.Handler) erro
 		if _, found := m.taggedHandler[tag]; found {
 			return errors.New("existing tag found: " + tag)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Failed or duplicate adds must not publish a candidate or change the
+	// default. The caller still owns, and may close, a rejected candidate.
+	if m.running {
+		if err := handler.Start(); err != nil {
+			return err
+		}
+	}
+	// Starting a transport can outlive the request which prepared it. Keep
+	// ownership with the caller when that request was cancelled, rather than
+	// exposing a late candidate to routing after its apply has rolled back.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if managed, ok := handler.(*Handler); ok {
+		managed.markAdmitted()
+	}
+	if len(tag) > 0 {
 		m.taggedHandler[tag] = handler
 	} else {
 		m.untaggedHandlers = append(m.untaggedHandlers, handler)
 	}
 
-	if m.running {
-		return handler.Start()
+	if m.defaultHandler == nil {
+		m.defaultHandler = handler
 	}
+	m.tagsCache = &sync.Map{}
 
 	return nil
 }
 
 // RemoveHandler implements outbound.Manager.
 func (m *Manager) RemoveHandler(ctx context.Context, tag string) error {
+	return m.removeHandler(ctx, tag, nil, false)
+}
+
+// RemoveHandlerExact cannot retire a replacement installed under the same tag.
+// Owned path tickets use it to reconcile a lost admission acknowledgement.
+func (m *Manager) RemoveHandlerExact(ctx context.Context, tag string, expected outbound.Handler) error {
+	if expected == nil {
+		return common.ErrNoClue
+	}
+	return m.removeHandler(ctx, tag, expected, true)
+}
+
+func (m *Manager) removeHandler(ctx context.Context, tag string, expected outbound.Handler, exact bool) error {
 	if tag == "" {
 		return common.ErrNoClue
 	}
 	m.access.Lock()
-
-	m.tagsCache = &sync.Map{}
+	if err := ctx.Err(); err != nil {
+		m.access.Unlock()
+		return err
+	}
 
 	handler := m.taggedHandler[tag]
+	if exact && handler != nil && handler != expected {
+		m.access.Unlock()
+		return errors.New("outbound handler identity changed")
+	}
+	m.tagsCache = &sync.Map{}
 	delete(m.taggedHandler, tag)
 	if m.defaultHandler != nil && m.defaultHandler.Tag() == tag {
 		m.defaultHandler = nil
 	}
+	managed, observed := handler.(*Handler)
+	if observed {
+		m.retiring[handler] = struct{}{}
+	}
 	m.access.Unlock()
 	if retiring, ok := handler.(interface{ Retire() }); ok {
 		retiring.Retire()
+	}
+	if observed {
+		go func() {
+			<-managed.Drained()
+			m.access.Lock()
+			delete(m.retiring, handler)
+			m.access.Unlock()
+		}()
 	}
 
 	return nil

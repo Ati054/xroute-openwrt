@@ -91,8 +91,14 @@ func TestRealXrayAdditionalProtocolsTCPUDPAndLiveSwitch(t *testing.T) {
 	os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0600)
 	pin := sha256.Sum256(der)
 	vmPort, trPort, ssPort, newPort := freePort(t), freePort(t), freePort(t), freePort(t)
+	httpPort, httpsPort, socksPort := freePort(t), freePort(t), freePort(t)
 	ss2022 := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))
 	inbounds := []any{
+		map[string]any{"listen": "127.0.0.1", "port": httpPort, "protocol": "http", "settings": map[string]any{"accounts": []any{map[string]any{"user": "proxy-user", "pass": "forward-test"}}}},
+		// Xray's HTTP inbound speaks HTTP/1.1; do not advertise HTTP/2
+		// merely because its TLS wrapper supports that ALPN by default.
+		map[string]any{"listen": "127.0.0.1", "port": httpsPort, "protocol": "http", "settings": map[string]any{"accounts": []any{map[string]any{"user": "proxy-user", "pass": "forward-test"}}}, "streamSettings": map[string]any{"security": "tls", "tlsSettings": map[string]any{"alpn": []string{"http/1.1"}, "certificates": []any{map[string]any{"certificateFile": certPath, "keyFile": keyPath}}}}},
+		map[string]any{"listen": "127.0.0.1", "port": socksPort, "protocol": "socks", "settings": map[string]any{"auth": "password", "udp": true, "accounts": []any{map[string]any{"user": "proxy-user", "pass": "forward-test"}}}},
 		map[string]any{"listen": "127.0.0.1", "port": vmPort, "protocol": "vmess", "settings": map[string]any{"clients": []any{map[string]any{"id": uuid}}}},
 		map[string]any{"listen": "127.0.0.1", "port": trPort, "protocol": "trojan", "settings": map[string]any{"clients": []any{map[string]any{"password": "trojan-test"}}}, "streamSettings": map[string]any{"network": "tcp", "security": "tls", "tlsSettings": map[string]any{"certificates": []any{map[string]any{"certificateFile": certPath, "keyFile": keyPath}}}}},
 		map[string]any{"listen": "127.0.0.1", "port": ssPort, "protocol": "shadowsocks", "settings": map[string]any{"method": "aes-256-gcm", "password": "ss-test", "network": "tcp,udp"}},
@@ -165,6 +171,7 @@ func TestRealXrayAdditionalProtocolsTCPUDPAndLiveSwitch(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	feed := fmt.Sprintf("vmess://%s@127.0.0.1:%d#DE%%20VMess\ntrojan://trojan-test@127.0.0.1:%d?sni=localhost&pcs=%s#DE%%20Trojan\nss://aes-256-gcm:ss-test@127.0.0.1:%d#DE%%20SS\nss://2022-blake3-aes-128-gcm:%s@127.0.0.1:%d#DE%%20SS2022", uuid, vmPort, trPort, hex.EncodeToString(pin[:]), ssPort, url.QueryEscape(ss2022), newPort)
+	feed += fmt.Sprintf("\nhttp://proxy-user:forward-test@127.0.0.1:%d#DE%%20HTTP\nhttps://proxy-user:forward-test@127.0.0.1:%d?sni=localhost&pcs=%s#DE%%20HTTPS\nsocks5://proxy-user:forward-test@127.0.0.1:%d#DE%%20SOCKS", httpPort, httpsPort, hex.EncodeToString(pin[:]), socksPort)
 	if os.Getenv("RESPROXY_TEST_PLUGINS") == "1" {
 		pluginPort := freePort(t)
 		child := exec.Command("/usr/bin/v2ray-plugin")
@@ -177,7 +184,26 @@ func TestRealXrayAdditionalProtocolsTCPUDPAndLiveSwitch(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 		feed += fmt.Sprintf("\nss://aes-256-gcm:ss-test@127.0.0.1:%d/?plugin=%s#DE%%20SSPlugin", pluginPort, url.QueryEscape("v2ray-plugin;mode=websocket;path=/plugin"))
 	}
-	nodes, err := subscription.Parse("protocol-test", []byte(feed), 10)
+	// Exercise the same private upload boundary as the manual connection UI,
+	// then materialize the stored input through the ordinary catalog pipeline.
+	token := "0123456789abcdef0123456789abcdef"
+	uploadRoot := filepath.Join(tmp, "uploads")
+	if err := os.MkdirAll(uploadRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uploadRoot, "xroute-input-"+token), []byte(feed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	inputRoot := filepath.Join(tmp, "inputs")
+	ref, _, err := subscription.ImportUpload(t.Context(), uploadRoot, inputRoot, token, ValidateOutbound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manualBody, err := subscription.ReadInput(t.Context(), inputRoot, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes, err := subscription.Parse("protocol-test", manualBody, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +245,7 @@ func TestRealXrayAdditionalProtocolsTCPUDPAndLiveSwitch(t *testing.T) {
 			if err != nil || string(got) != "protocol-traffic-ok" {
 				t.Fatal("TCP proxy response mismatch", err)
 			}
-			if node.Settings["plugin"] == nil {
+			if node.Settings["plugin"] == nil && node.Protocol != "http" {
 				testProtocolUDP(t, base.SocksPort, udp.LocalAddr().(*net.UDPAddr))
 			}
 			if clientProcess.Process.Pid != pid {

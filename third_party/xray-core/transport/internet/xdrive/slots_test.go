@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 type memSlots struct {
@@ -445,7 +447,7 @@ func TestSlotBodyHedgeRate(t *testing.T) {
 }
 
 func TestTakeSpareSkipsStale(t *testing.T) {
-	cfg := &Config{}
+	stream := &internet.MemoryStreamConfig{ProtocolSettings: &Config{}}
 	p := params{sessionTTL: 5 * time.Minute}
 	st1, err := newLocalStorage(t.TempDir())
 	if err != nil {
@@ -455,14 +457,15 @@ func TestTakeSpareSkipsStale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	box := spareBoxFor(cfg)
+	box := spareBoxFor(stream)
+	t.Cleanup(func() { spareBoxes.Delete(stream) })
 	box.ch <- spareRing{storage: st1, session: "old", at: time.Now().Add(-time.Hour)}
 	box.ch <- spareRing{storage: st2, session: "new", at: time.Now()}
-	got, ok := takeSpare(cfg, p)
+	got, ok := takeSpare(stream, p)
 	if !ok || got.session != "new" {
 		t.Fatalf("takeSpare gave %q, %v, want the fresh one", got.session, ok)
 	}
-	if _, ok := takeSpare(cfg, p); ok {
+	if _, ok := takeSpare(stream, p); ok {
 		t.Fatal("takeSpare returned a second spare")
 	}
 }

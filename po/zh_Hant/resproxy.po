@@ -13,6 +13,9 @@ msgstr "無法套用新設定，目前使用上次正常運作的設定。請查
 msgid "Package update"
 msgstr "套件更新"
 
+msgid "GitHub request limit reached. Try again later."
+msgstr "已達到 GitHub 請求上限，請稍後重試。"
+
 msgid "Package update failed."
 msgstr "套件更新失敗。"
 
@@ -485,6 +488,12 @@ msgstr "不可用"
 msgid "Not checked"
 msgstr "未檢查"
 
+msgid "Check is stale"
+msgstr "檢查結果已過期"
+
+msgid "Stale reserve checks: %d"
+msgstr "檢查結果已過期的備用節點：%d"
+
 msgid "Russian services through WAN"
 msgstr "俄羅斯服務透過 WAN"
 
@@ -514,6 +523,101 @@ msgstr "俄羅斯服務目錄"
 
 msgid "Rule databases"
 msgstr "規則資料庫"
+
+msgid "Routing"
+msgstr "路由"
+
+msgid "Connections"
+msgstr "連線"
+
+msgid "Cascades, VPN and groups"
+msgstr "代理鏈、VPN 和獨立出口"
+
+msgid "Use rule default"
+msgstr "使用規則預設值"
+
+msgid "Fallback connection"
+msgstr "備用連線"
+
+msgid "Connection settings"
+msgstr "連線設定"
+
+msgid "Rename route"
+msgstr "重新命名路由"
+
+msgid "Expand route"
+msgstr "顯示路由設定"
+
+msgid "Collapse route"
+msgstr "隱藏路由設定"
+
+msgid "Done"
+msgstr "完成"
+
+msgid "Delete route"
+msgstr "刪除路由"
+
+msgid "Egress"
+msgstr "出口"
+
+msgid "Traffic"
+msgstr "流量"
+
+msgid "Multiple exits"
+msgstr "多個出口"
+
+
+msgid "Manage connections"
+msgstr "管理連線"
+
+msgid "Route list is no longer available."
+msgstr "路由清單已無法使用。"
+
+
+msgid "Unnamed rule"
+msgstr "未命名規則"
+
+msgid "Rule no longer exists"
+msgstr "規則已不存在"
+
+msgid "Unavailable group"
+msgstr "出口無法使用"
+
+msgid "List proxy"
+msgstr "清單代理"
+
+msgid "No matching rules"
+msgstr "找不到符合的規則"
+
+msgid "Reorder or remove"
+msgstr "排序或移除"
+
+msgid "Add rule"
+msgstr "新增規則"
+
+msgid "Find a rule"
+msgstr "尋找規則"
+
+
+msgid "Manage rules"
+msgstr "管理規則"
+
+msgid "Advanced settings"
+msgstr "進階設定"
+
+msgid "Operating mode"
+msgstr "運作模式"
+
+msgid "Proxy"
+msgstr "代理"
+
+msgid "Add route list"
+msgstr "新增路由清單"
+
+msgid "Add custom rule"
+msgstr "新增自訂規則"
+
+
 
 msgid "Updates of selected rules"
 msgstr "已選規則的更新"
@@ -836,8 +940,8 @@ msgstr "建立具名規則，再於路由清單中選用。網域和 IP 任一�
 msgid "For another country, create a named domain and IP rule under “Custom rules”, then select it in a route list."
 msgstr "其他國家請在「自訂規則」中建立具名的網域和 IP 規則，再於路由清單中選用。"
 
-msgid "Inbound connection"
-msgstr "輸入連線"
+msgid "Traffic source"
+msgstr "流量來源"
 
 msgid "Transparent proxy"
 msgstr "透明代理"
@@ -1254,7 +1358,7 @@ msgid "LAN capture disabled"
 msgstr "LAN 接管已停用"
 
 msgid "OpenWrt DNS"
-msgstr "OpenWrt DNS"
+msgstr "OpenWrt 系統 DNS"
 
 msgid "Package DNS"
 msgstr "套件 DNS"
@@ -1694,8 +1798,8 @@ msgstr "安裝 APK 檔案"
 msgid "No updates available."
 msgstr "沒有可用更新。"
 
-msgid "When all proxies fail"
-msgstr "所有代理均故障時"
+msgid "On proxy failure"
+msgstr "代理故障時"
 
 msgid "Through WAN"
 msgstr "透過 WAN"
@@ -1791,7 +1895,7 @@ msgid "Local DNS port"
 msgstr "本機 DNS 連接埠"
 
 msgid "Yandex"
-msgstr "Yandex"
+msgstr "Yandex（揚德克斯）"
 
 msgid "Device DNS"
 msgstr "裝置 DNS"
@@ -2216,6 +2320,12 @@ msgstr "Telegram 網頁版、API、官方網路及通話。"
 msgid "WhatsApp"
 msgstr "WhatsApp"
 
+msgid "Meta"
+msgstr "Meta"
+
+msgid "WhatsApp, Instagram, Facebook, Messenger and Threads."
+msgstr "WhatsApp、Instagram、Facebook、Messenger 和 Threads。"
+
 msgid "WhatsApp Web, app and related calls."
 msgstr "WhatsApp 網頁版、應用程式及相關通話。"
 
@@ -2249,8 +2359,44 @@ msgstr "Claude、Claude Code、Anthropic API 及第一方靜態資源，不包�
 msgid "Antigravity"
 msgstr "Antigravity"
 
-msgid "Antigravity and required Google AI APIs; no broad rule for google.com or googleapis.com."
-msgstr "Antigravity 及所需的 Google AI API，不包含 google.com 或 googleapis.com 的全網域規則。"
+msgid "Google Gemini"
+msgstr "Google Gemini"
+
+msgid "Threads"
+msgstr "Threads"
+
+msgid "X / Twitter"
+msgstr "X / Twitter"
+
+msgid "Twitch"
+msgstr "Twitch"
+
+msgid "Cursor"
+msgstr "Cursor"
+
+msgid "Grok / xAI"
+msgstr "Grok / xAI"
+
+msgid "Docker Hub"
+msgstr "Docker Hub"
+
+msgid "PlayStation Network"
+msgstr "PlayStation Network"
+
+msgid "Xbox"
+msgstr "Xbox"
+
+msgid "Epic Games"
+msgstr "Epic Games"
+
+msgid "Supercell"
+msgstr "Supercell"
+
+msgid "Gemini, NotebookLM, AI Studio and Antigravity."
+msgstr "Gemini、NotebookLM、AI Studio 和 Antigravity。"
+
+msgid "Brawl Stars, Clash Royale and other Supercell games."
+msgstr "荒野亂鬥、皇室戰爭及其他 Supercell 遊戲。"
 
 msgid "GitHub"
 msgstr "GitHub"
@@ -2315,6 +2461,24 @@ msgstr "套用"
 msgid "Close"
 msgstr "關閉"
 
+msgid "%d of %d"
+msgstr "%d / %d"
+
+msgid "Backup nodes"
+msgstr "備用節點"
+
+msgid "Primary nodes"
+msgstr "主節點"
+
+msgid "Backup nodes: %d of %d"
+msgstr "備用節點：%d / %d"
+
+msgid "All nodes (%d)"
+msgstr "全部節點（%d）"
+
+msgid "Use all nodes"
+msgstr "使用全部節點"
+
 msgid "Dismiss"
 msgstr "關閉"
 
@@ -2359,9 +2523,6 @@ msgstr "等待下載"
 
 msgid "Attach rules to a route list and apply the settings. Missing databases load automatically while XRoute is running."
 msgstr "將規則關聯至路由清單並套用設定。XRoute 執行時會自動載入缺少的資料庫。"
-
-msgid "All supported nodes are imported; data-size and storage limits still apply."
-msgstr "匯入所有支援的節點；資料大小和儲存空間限制仍然適用。"
 
 msgid "DNS errors: %s. Failed DNS resolution or routing."
 msgstr "DNS 錯誤：%s。DNS 解析或查詢路由失敗。"
@@ -2428,3 +2589,988 @@ msgstr "所選項目無法使用"
 
 msgid "Rule changed during validation. Save again."
 msgstr "規則在驗證期間發生變更，請重新儲存。"
+
+msgid "Source type"
+msgstr "來源類型"
+
+msgid "Connection or file"
+msgstr "連線或檔案"
+
+msgid "Connection"
+msgstr "連線"
+
+msgid "Paste a connection URI, WireGuard profile, JSON or YAML. Leave blank to keep the saved connection."
+msgstr "貼上連線連結、WireGuard 設定、JSON 或 YAML。留空以保留已儲存的連線。"
+
+msgid "Enter a connection or upload a file."
+msgstr "請輸入連線或上傳檔案。"
+
+msgid "Upload configuration file"
+msgstr "上傳設定檔"
+
+msgid "File ready: %d nodes."
+msgstr "檔案已就緒：%d 個節點。"
+
+msgid "%d nodes ready to import. %d invalid or unsupported entries skipped."
+msgstr "可匯入 %d 個節點，已略過 %d 筆無效或不支援的記錄。"
+
+msgid "Could not import the file."
+msgstr "無法匯入檔案。"
+
+msgid "Connection input could not be imported. Check its format and settings."
+msgstr "無法匯入連線。請檢查格式與設定。"
+
+msgid "Enter a supported connection profile within 8 MiB."
+msgstr "請輸入不超過 8 MiB 的受支援連線設定。"
+
+msgid "Connection changed during import. Save again."
+msgstr "匯入期間連線已變更。請重新儲存。"
+
+msgid "Egress pools"
+msgstr "已儲存的出口"
+
+msgid "Add egress pool"
+msgstr "新增出口"
+
+msgid "Pool name"
+msgstr "出口名稱"
+
+msgid "Egress for %s"
+msgstr "%s 的出口"
+
+msgid "Try the route list proxy if the pool is unavailable"
+msgstr "此出口無法使用時改用路由代理"
+
+msgid "Unavailable pool: %s"
+msgstr "節點池無法使用：%s"
+
+msgid "Change the rules that use this pool before deleting it."
+msgstr "刪除前，請在使用此出口的規則中選擇其他出口。"
+
+
+msgid "Add cascade"
+msgstr "新增串接"
+
+msgid "Add system VPN"
+msgstr "新增系統 VPN"
+
+msgid "Cascade name"
+msgstr "串接名稱"
+
+msgid "Cascades"
+msgstr "串接"
+
+msgid "Choose a connection"
+msgstr "選擇連線"
+
+msgid "Choose a different entry and exit."
+msgstr "入口和出口必須不同。"
+
+msgid "Connection path"
+msgstr "連線路徑"
+
+msgid "Enter a valid OpenWrt interface name."
+msgstr "輸入有效的 OpenWrt 介面名稱。"
+
+msgid "Enter a usable VPN DNS IP address without a prefix or zone."
+msgstr "請輸入可用的 VPN DNS IP 位址，不含前綴或介面區域。"
+
+msgid "Enter up to three DNS addresses."
+msgstr "最多輸入三個 DNS 位址。"
+
+msgid "Entry"
+msgstr "入口"
+
+msgid "Exit"
+msgstr "出口"
+
+msgid "Leave blank to use the XRoute proxy DNS through this VPN."
+msgstr "留空時會透過此 VPN 使用 XRoute 的代理 DNS。"
+
+msgid "OpenWrt interface name"
+msgstr "OpenWrt 介面名稱"
+
+msgid "Remove references to this VPN before deleting it."
+msgstr "請先移除此 VPN 的參照，再刪除。"
+
+msgid "Remove references to this cascade before deleting it."
+msgstr "請先移除此串接的參照，再刪除。"
+
+msgid "Saved connection unavailable"
+msgstr "已儲存的連線無法使用"
+
+msgid "Server selection"
+msgstr "伺服器選擇"
+
+msgid "System VPN interfaces"
+msgstr "系統 VPN 介面"
+
+msgid "Use an existing OpenWrt VPN connection as an exit or as the entry of a cascade."
+msgstr "將現有的 OpenWrt VPN 連線用作出口或串接入口。"
+
+msgid "Use the interface name shown under Network → Interfaces."
+msgstr "使用「網路 → 介面」中顯示的名稱。"
+
+msgid "VPN DNS servers"
+msgstr "VPN DNS 伺服器"
+
+msgid "VPN name"
+msgstr "VPN 名稱"
+
+msgid "Apply your other OpenWrt changes before loading a subscription."
+msgstr "請先套用其他 OpenWrt 變更，再載入訂閱。"
+
+msgid "Could not restore the previous subscription settings."
+msgstr "無法還原之前的訂閱設定。"
+
+msgid "Enter a DNS address matching the selected protocol."
+msgstr "請輸入與所選協定相符的 DNS 位址。"
+
+msgid "Choose an available standalone exit."
+msgstr "請選擇可用的獨立出口。"
+
+msgid "Could not apply DNS settings."
+msgstr "無法套用 DNS 設定。"
+
+msgid "Apply your other OpenWrt changes before applying DNS settings."
+msgstr "請先套用 OpenWrt 中的其他變更，再套用 DNS 設定。"
+
+msgid "DNS settings applied."
+msgstr "已套用 DNS 設定。"
+
+msgid "DNS draft saved."
+msgstr "DNS 草稿已儲存。"
+
+msgid "Not enough overlay space for package update"
+msgstr "overlay 分割區剩餘空間不足，無法更新套件。"
+
+msgid "Could not restore the previous DNS settings."
+msgstr "無法還原先前的 DNS 設定。"
+
+msgid "Choose services"
+msgstr "選擇服務"
+
+msgid "Use an existing rule"
+msgstr "使用現有規則"
+
+msgid "Find a service"
+msgstr "搜尋服務"
+
+msgid "No matching services"
+msgstr "找不到相符的服務"
+
+msgid "Add selected services"
+msgstr "新增所選服務"
+
+msgid "Server"
+msgstr "伺服器"
+
+msgid "Servers"
+msgstr "伺服器清單"
+
+msgid "Another server…"
+msgstr "其他伺服器…"
+
+msgid "Choose a server"
+msgstr "選擇伺服器"
+
+msgid "Use this server"
+msgstr "使用這部伺服器"
+
+msgid "Up to %d separate exits can be saved."
+msgstr "最多可儲存 %d 個獨立出口。"
+
+msgid "Add a subscription or server"
+msgstr "新增訂閱或伺服器"
+
+msgid "Add profile"
+msgstr "新增設定檔"
+
+msgid "All traffic through VPN except these rules"
+msgstr "除以下規則外一律使用 VPN"
+
+msgid "Apply your pending OpenWrt changes first."
+msgstr "請先套用 OpenWrt 的待處理變更。"
+
+msgid "Backup is ready to apply in OpenWrt."
+msgstr "備份已就緒，請在 OpenWrt 中套用。"
+
+msgid "Choose an exit per rule"
+msgstr "為各條規則選擇出口"
+
+msgid "Client IP address"
+msgstr "用戶端 IP 位址"
+
+msgid "Configuration backup"
+msgstr "設定備份"
+
+msgid "Configure a routing profile"
+msgstr "設定路由設定檔"
+
+msgid "Could not create the backup."
+msgstr "無法建立備份。"
+
+msgid "Could not open the backup."
+msgstr "無法開啟備份。"
+
+msgid "Could not restart XRoute."
+msgstr "無法重新啟動 XRoute。"
+
+msgid "DNS interception is active"
+msgstr "DNS 攔截已啟用"
+
+msgid "DNS settings"
+msgstr "DNS 設定"
+
+msgid "Default profile"
+msgstr "預設設定檔"
+
+msgid "Destination domain or IP"
+msgstr "目的地網域或 IP"
+
+msgid "Details"
+msgstr "詳細資料"
+
+msgid "Device profiles"
+msgstr "裝置設定檔"
+
+msgid "Domains and IP addresses"
+msgstr "網域和 IP 位址"
+
+msgid "Download configuration"
+msgstr "下載設定"
+
+msgid "Download journal"
+msgstr "下載日誌"
+
+msgid "First setup"
+msgstr "初次設定"
+
+msgid "Install OpenWrt package manually (.apk)"
+msgstr "手動安裝 OpenWrt 套件 (.apk)"
+
+msgid "Node check failed"
+msgstr "節點檢查失敗"
+
+msgid "Node check history reset"
+msgstr "節點檢查記錄已重設"
+
+msgid "Node check suppressed"
+msgstr "已略過節點檢查結果"
+
+msgid "Node recovered"
+msgstr "節點已恢復"
+
+msgid "Node switched"
+msgstr "已切換節點"
+
+msgid "Only selected traffic through VPN"
+msgstr "僅所選流量使用 VPN"
+
+msgid "Optional"
+msgstr "選填"
+
+msgid "Other devices"
+msgstr "其餘裝置"
+
+msgid "Profile configured"
+msgstr "設定檔已就緒"
+
+msgid "Profile proxy"
+msgstr "設定檔的代理"
+
+msgid "Replace the current XRoute settings with this backup?"
+msgstr "要以此備份取代目前的 XRoute 設定嗎？"
+
+msgid "Restart"
+msgstr "重新啟動"
+
+msgid "Restore configuration"
+msgstr "還原設定"
+
+msgid "Routing mode"
+msgstr "路由模式"
+
+msgid "Select devices"
+msgstr "選擇裝置"
+
+msgid "Servers from subscriptions"
+msgstr "訂閱中的伺服器"
+
+msgid "Set up default profile"
+msgstr "設定預設設定檔"
+
+msgid "Subscription added"
+msgstr "已新增訂閱"
+
+msgid "Test route"
+msgstr "測試路由"
+
+msgid "Use the saved rule settings"
+msgstr "使用已儲存的規則設定"
+
+msgid "Use profile settings"
+msgstr "依設定檔的設定"
+
+msgid "Move rule"
+msgstr "移動規則"
+
+msgid "Move from"
+msgstr "從此設定檔移出"
+
+msgid "An HTTPS list of domains and IP networks. XRoute updates it automatically."
+msgstr "透過 HTTPS 取得的網域和 IP 網段清單。XRoute 會自動更新此清單。"
+
+msgid "When the proxy is unavailable"
+msgstr "代理無法使用時"
+
+msgid "Could not load this rule list. Its previous rules are intact."
+msgstr "無法載入清單，原有規則仍然保留。"
+
+msgid "Enter an HTTPS rule-list URL."
+msgstr "請輸入規則清單的 HTTPS 網址。"
+
+msgid "Expires %s"
+msgstr "到期日期 %s"
+
+msgid "Link to a text list (optional)"
+msgstr "文字清單連結（選填）"
+
+msgid "Used %s"
+msgstr "已用 %s"
+
+msgid "Used %s of %s · %s left"
+msgstr "已用 %s，共 %s · 剩餘 %s"
+
+msgid "Move down"
+msgstr "下移"
+
+msgid "Move up"
+msgstr "上移"
+
+msgid "Priority"
+msgstr "優先順序"
+
+msgid "Could not test the route."
+msgstr "無法測試路由。"
+
+msgid "No addresses"
+msgstr "無位址"
+
+msgid "Managed DNS is unavailable."
+msgstr "XRoute DNS 無法使用。"
+
+msgid "Could not read a DNS response."
+msgstr "無法取得 DNS 回應。"
+
+msgid "Client IP or MAC address"
+msgstr "用戶端 IP 或 MAC 位址"
+
+msgid "Client MAC addresses"
+msgstr "用戶端 MAC 位址"
+
+msgid "Enter a valid client MAC address."
+msgstr "請輸入有效的用戶端 MAC 位址。"
+
+msgid "Choose at least one device by MAC address, IP address or subnet."
+msgstr "請至少指定一個 MAC 位址、IP 位址或子網路。"
+
+msgid "Router traffic"
+msgstr "路由器流量"
+
+msgid "OpenWrt package downloads"
+msgstr "OpenWrt 套件下載"
+
+msgid "Choose another profile for OpenWrt packages before deleting this one."
+msgstr "刪除此設定檔前，請先為 OpenWrt 套件選擇另一個設定檔。"
+
+msgid "Choose a country or server"
+msgstr "選擇國家或伺服器"
+
+msgid "Profile proxy settings"
+msgstr "設定檔代理設定"
+
+msgid "Search"
+msgstr "搜尋"
+
+msgid "Use selection"
+msgstr "確認選擇"
+
+msgid "Devices on the local network"
+msgstr "區域網路中的裝置"
+
+msgid "Leave both unchecked to match traffic from either source."
+msgstr "兩項都不勾選時，規則適用於這兩種來源的流量。"
+
+msgid "Apps using XRoute SOCKS5"
+msgstr "使用 XRoute SOCKS5 的應用程式"
+
+msgid "Paste a direct HTTPS link to a text file (use Raw on GitHub). Put one domain, IP address or subnet on each line."
+msgstr "貼上文字檔的 HTTPS 直接連結（在 GitHub 上選擇 Raw）。檔案中每行填寫一個網域、IP 位址或子網路。"
+
+msgid "Add device profile"
+msgstr "新增裝置設定檔"
+
+msgid "Unused exits"
+msgstr "未使用的出口"
+
+msgid "Unused rules"
+msgstr "未使用的規則"
+
+msgid "Choose a server or VPN connection first."
+msgstr "請先選擇伺服器或 VPN 連線。"
+
+msgid "Route settings"
+msgstr "路由設定"
+
+msgid "Proxy source"
+msgstr "代理來源"
+
+msgid "Edit rule"
+msgstr "編輯規則"
+
+msgid "Default route"
+msgstr "預設路由"
+
+msgid "Add rule for a device"
+msgstr "新增裝置規則"
+
+msgid "Device"
+msgstr "裝置"
+
+msgid "Choose a device"
+msgstr "選擇裝置"
+
+msgid "Enter an IP or MAC address"
+msgstr "手動輸入 IP 或 MAC 位址"
+
+msgid "Choose a device for this rule."
+msgstr "請為這條規則選擇裝置。"
+
+msgid "The device limit has been reached."
+msgstr "已達到可單獨設定規則的裝置數量上限。"
+
+msgid "New rule"
+msgstr "新規則"
+
+msgid "Apply to"
+msgstr "套用範圍"
+
+msgid "Selected services"
+msgstr "所選服務"
+
+msgid "Choose WAN services"
+msgstr "選擇經 WAN 直連的服務"
+
+msgid "Add custom route"
+msgstr "新增自訂路由"
+
+msgid "Proxy for selected services"
+msgstr "所選服務的代理"
+
+msgid "Saved WAN rules"
+msgstr "已儲存的 WAN 規則"
+
+msgid "Same as card"
+msgstr "與卡片相同"
+
+msgid "Connection link"
+msgstr "連線連結"
+
+msgid "This address or subnet is already used by another device profile."
+msgstr "此位址或子網路已用於其他裝置設定。"
+
+msgid "Change the cascade servers before removing this source. %s"
+msgstr "刪除此來源前，請更換串接中的伺服器。%s"
+
+msgid "APK integrity check failed"
+msgstr "APK 完整性驗證失敗。"
+
+msgid "Route settings are read-only until the migration finishes."
+msgstr "遷移完成之前，路由設定為唯讀。"
+
+msgid "Reload this page and discard unsaved changes?"
+msgstr "重新載入此頁面並捨棄未儲存的變更？"
+
+msgid "Retry activation"
+msgstr "重試啟動"
+
+msgid "A setting changed in another tab. Your draft is still open. Saving it replaces the other value."
+msgstr "設定已在另一個分頁中變更。目前的草稿仍處於開啟狀態。儲存後將覆寫另一個分頁的值。"
+
+msgid "Restore route draft"
+msgstr "復原路由草稿"
+
+msgid "Keep saved changes"
+msgstr "保留已儲存的變更"
+
+msgid "Route settings changed in another tab. Your conflicting draft is available to restore."
+msgstr "路由設定已在另一個分頁中變更。可以復原有衝突的草稿。"
+
+msgid "Close the editor and discard its unsaved changes?"
+msgstr "關閉編輯器並捨棄尚未儲存的變更？"
+
+msgid "Wait for the current operation to finish or close the dialog."
+msgstr "請等待目前的操作完成，或關閉對話框。"
+
+msgid "%s and %d more"
+msgstr "%s 和其他 %d 項"
+
+msgid "APK version is not newer"
+msgstr "請選擇較新版本的 APK。"
+
+msgid "This APK is not xroute-openwrt"
+msgstr "請選擇 xroute-openwrt 套件。"
+
+msgid "APK architecture differs from installed package"
+msgstr "APK 的架構與已安裝套件的架構不同。"
+
+msgid "Not enough reclaimable overlay space for package update"
+msgstr "overlay 分割區可回收的空間不足，無法更新套件。"
+
+msgid "Not enough RAM for compact update recovery snapshot"
+msgstr "記憶體不足，無法為精簡更新建立復原快照。"
+
+msgid "For Cloudflare WARP, upload a MASQUE JSON profile from usque or a WireGuard configuration from wgcf."
+msgstr "若要使用 Cloudflare WARP，請上傳 usque 匯出的 MASQUE JSON 設定或 wgcf 產生的 WireGuard 設定。"
+
+msgid "Add connection"
+msgstr "新增連線"
+
+msgid "Amazon S3"
+msgstr "Amazon S3"
+
+msgid "Choose a supported XDRIVE storage provider."
+msgstr "選擇 XDRIVE 支援的儲存服務。"
+
+msgid "Cloudflare R2"
+msgstr "Cloudflare R2"
+
+msgid "Cloudflare declined this registration. You can import a WARP configuration you already have."
+msgstr "Cloudflare 拒絕了此次註冊。你可以匯入現有的 WARP 設定。"
+
+msgid "Cloudflare did not return a usable WARP configuration."
+msgstr "Cloudflare 未傳回可用的 WARP 設定。"
+
+msgid "Cloudflare is limiting new registrations. Try again later."
+msgstr "Cloudflare 正在限制新註冊。請稍後再試。"
+
+msgid "Connect Cloudflare WARP"
+msgstr "連線至 Cloudflare WARP"
+
+msgid "Could not access subscription settings."
+msgstr "無法存取訂閱設定。"
+
+msgid "Could not import the XDRIVE connection. Check its settings and try again."
+msgstr "無法匯入 XDRIVE 連線。請檢查設定後再試一次。"
+
+msgid "Could not open the subscription editor."
+msgstr "無法開啟訂閱編輯器。"
+
+msgid "Could not reach the Cloudflare registration service."
+msgstr "無法連線至 Cloudflare 註冊服務。"
+
+msgid "Create connection"
+msgstr "建立連線"
+
+msgid "Enter a Google Drive folder ID or a link to the folder."
+msgstr "輸入 Google 雲端硬碟的資料夾 ID 或連結。"
+
+msgid "Enter a valid S3 bucket name."
+msgstr "輸入有效的 S3 儲存貯體名稱。"
+
+msgid "Enter a valid S3 session token."
+msgstr "輸入有效的 S3 工作階段權杖。"
+
+msgid "Enter a valid S3 signing region."
+msgstr "輸入有效的 S3 簽署區域。"
+
+msgid "Enter an HTTPS server address without credentials, a query or a fragment."
+msgstr "輸入 HTTPS 伺服器位址，位址中請勿包含憑證、查詢參數或片段。"
+
+msgid "Enter the Google OAuth client ID."
+msgstr "輸入 Google OAuth 用戶端 ID。"
+
+msgid "Enter the Google OAuth client secret."
+msgstr "輸入 Google OAuth 用戶端密鑰。"
+
+msgid "Enter the Google OAuth refresh token."
+msgstr "輸入 Google OAuth 更新權杖。"
+
+msgid "Enter the S3 access key ID."
+msgstr "輸入 S3 存取金鑰 ID。"
+
+msgid "Enter the S3 secret access key."
+msgstr "輸入 S3 秘密存取金鑰。"
+
+msgid "Enter the VLESS UUID configured on the XDRIVE server."
+msgstr "輸入在 XDRIVE 伺服器上設定的 VLESS UUID。"
+
+msgid "Enter the VLESS client encryption value configured for this XDRIVE server."
+msgstr "輸入為此 XDRIVE 伺服器設定的 VLESS 用戶端加密值。"
+
+msgid "Enter the WebDAV application password."
+msgstr "輸入 WebDAV 應用程式密碼。"
+
+msgid "Enter the WebDAV username."
+msgstr "輸入 WebDAV 使用者名稱。"
+
+msgid "Enter the path to the XDRIVE folder or object prefix."
+msgstr "輸入 XDRIVE 資料夾路徑或物件前置詞。"
+
+msgid "Fill from rclone.conf"
+msgstr "從 rclone.conf 填入"
+
+msgid "Folder or object prefix"
+msgstr "資料夾或物件前置詞"
+
+msgid "Google Drive"
+msgstr "Google 雲端硬碟"
+
+msgid "Google Drive folder ID or link"
+msgstr "Google 雲端硬碟資料夾 ID 或連結"
+
+msgid "Google OAuth client ID"
+msgstr "Google OAuth 用戶端 ID"
+
+msgid "Google OAuth client secret"
+msgstr "Google OAuth 用戶端密鑰"
+
+msgid "Google OAuth refresh token"
+msgstr "Google OAuth 更新權杖"
+
+msgid "HTTPS endpoint"
+msgstr "HTTPS 端點"
+
+msgid "I accept Cloudflare’s Terms of Service"
+msgstr "我接受 Cloudflare 的服務條款"
+
+msgid "Import storage settings from rclone.conf"
+msgstr "從 rclone.conf 匯入儲存設定"
+
+msgid "MinIO"
+msgstr "MinIO"
+
+msgid "Nextcloud (WebDAV)"
+msgstr "Nextcloud（WebDAV）"
+
+msgid "Paste one unencrypted rclone.conf section for a supported storage provider."
+msgstr "貼上 rclone.conf 中支援的儲存服務所對應的一個未加密設定區段。"
+
+msgid "Registering with Cloudflare…"
+msgstr "正在向 Cloudflare 註冊…"
+
+msgid "Registration failed and Cloudflare did not confirm removal of the incomplete device."
+msgstr "註冊失敗，Cloudflare 未確認已移除尚未完成註冊的裝置。"
+
+msgid "S3 access key ID"
+msgstr "S3 存取金鑰 ID"
+
+msgid "S3 bucket"
+msgstr "S3 儲存貯體"
+
+msgid "S3 secret access key"
+msgstr "S3 秘密存取金鑰"
+
+msgid "S3 session token (optional)"
+msgstr "S3 工作階段權杖（選填）"
+
+msgid "S3 signing region"
+msgstr "S3 簽署區域"
+
+msgid "S3-compatible storage"
+msgstr "S3 相容儲存空間"
+
+msgid "Set up XDRIVE"
+msgstr "設定 XDRIVE"
+
+msgid "Storage provider"
+msgstr "儲存服務"
+
+msgid "Storage settings filled."
+msgstr "已填入儲存設定。"
+
+msgid "The WARP connection was registered. Try adding it to your sources again."
+msgstr "WARP 連線已註冊。請重試將它新增至來源。"
+
+msgid "The rclone Google Drive section needs its own OAuth client ID, client secret and refresh token."
+msgstr "rclone 的 Google 雲端硬碟設定區段需要您自己的 OAuth 用戶端 ID、用戶端密鑰及更新權杖。"
+
+msgid "The router could not save the WARP configuration."
+msgstr "路由器無法儲存 WARP 設定。"
+
+msgid "The subscription editing session expired. Reopen the editor before applying changes."
+msgstr "訂閱編輯工作階段已過期。請重新開啟編輯器再套用變更。"
+
+msgid "This rclone section uses an authentication method that XDRIVE setup does not support."
+msgstr "XDRIVE 設定精靈不支援此 rclone 設定區段所使用的驗證方式。"
+
+msgid "Use a DNS endpoint and a bucket without dots for virtual-hosted S3, or turn this option off."
+msgstr "使用 S3 虛擬主機定址時，請填入網域端點及不含句點的貯體名稱，也可關閉此選項。"
+
+msgid "Use connection"
+msgstr "使用此連線"
+
+msgid "Use the UUID, client encryption value and existing storage folder configured for the XDRIVE server."
+msgstr "請使用為 XDRIVE 伺服器設定的 UUID、用戶端加密值與現有儲存資料夾。"
+
+msgid "Use virtual-hosted S3 addressing"
+msgstr "使用 S3 虛擬主機定址"
+
+msgid "Could not confirm whether the settings were applied. Reopen XRoute and check them."
+msgstr "無法確認設定是否已套用。請重新開啟 XRoute 並檢查設定。"
+
+msgid "VLESS UUID"
+msgstr "VLESS 節點 UUID"
+
+msgid "Apply or discard your pending XRoute changes first."
+msgstr "請先套用或捨棄尚未生效的 XRoute 變更。"
+
+msgid "Could not activate the restored XRoute settings."
+msgstr "無法套用還原的 XRoute 設定。"
+
+msgid "Could not restore the previous XRoute settings."
+msgstr "無法還原先前的 XRoute 設定。"
+
+msgid "Restoring XRoute settings…"
+msgstr "正在還原 XRoute 設定…"
+
+msgid "XRoute settings restored."
+msgstr "XRoute 設定已還原。"
+
+msgid "Cascade entries must not form a loop."
+msgstr "串接入口不得形成迴圈。"
+
+msgid "XDRIVE requires the VLESS client encryption value from the server. “none” is unsupported."
+msgstr "XDRIVE 需要伺服器設定的 VLESS 用戶端加密值，不支援「none」。"
+
+msgid "Paste an unencrypted rclone.conf for a supported storage provider."
+msgstr "貼上受支援儲存服務的未加密 rclone.conf。"
+
+msgid "Choose a section from rclone.conf."
+msgstr "從 rclone.conf 選擇一個設定區段。"
+
+msgid "Choose Yandex Disk (WebDAV) and enter an application password."
+msgstr "選擇 Yandex Disk (WebDAV) 並輸入應用程式專用密碼。"
+
+msgid "Enter a public IP address and port, for example 162.159.192.1:2408 or [2606:4700::1]:443."
+msgstr "輸入公用 IP 位址和連接埠，例如 162.159.192.1:2408 或 [2606:4700::1]:443。"
+
+msgid "Current XRoute connection"
+msgstr "目前的 XRoute 連線"
+
+msgid "Registration connection"
+msgstr "註冊使用的連線"
+
+msgid "Tunnel endpoint (IP and port, optional)"
+msgstr "通道端點（IP 和連接埠，選填）"
+
+msgid "VLESS client encryption"
+msgstr "VLESS 用戶端加密"
+
+msgid "WebDAV"
+msgstr "WebDAV"
+
+msgid "WebDAV application password"
+msgstr "WebDAV 應用程式密碼"
+
+msgid "WebDAV settings filled. Enter the original application password."
+msgstr "已填入 WebDAV 設定。請輸入原始應用程式密碼。"
+
+msgid "WebDAV username"
+msgstr "WebDAV 使用者名稱"
+
+msgid "Yandex Disk (WebDAV)"
+msgstr "Yandex 雲端硬碟（WebDAV）"
+
+msgid "rclone.conf section"
+msgstr "rclone.conf 設定區段"
+
+msgid "Package installed, but configured DNS is unavailable (%s)."
+msgstr "套件已安裝，但設定的 DNS 無法使用（%s）。"
+
+msgid "Package installed, but configured DNS is unavailable."
+msgstr "套件已安裝，但設定的 DNS 無法使用。"
+
+msgid "OpenWrt VPN"
+msgstr "OpenWrt VPN 連線"
+
+msgid "Connect through cloud storage"
+msgstr "透過雲端儲存連線"
+
+msgid "Applying XRoute settings…"
+msgstr "正在套用 XRoute 設定…"
+
+msgid "Choose another connection for OpenWrt package downloads before deleting this source."
+msgstr "刪除此來源前，請先為 OpenWrt 套件下載選擇其他連線。"
+
+msgid "Apply or discard the other OpenWrt changes before applying route settings."
+msgstr "套用路由設定前，請先套用或捨棄 OpenWrt 中的其他變更。"
+
+msgid "Applying route settings…"
+msgstr "正在套用路由設定…"
+
+msgid "Could not apply route settings. Previous settings restored. Your edits are still available."
+msgstr "無法套用路由設定。已還原原有設定，您仍可繼續編輯本次變更。"
+
+msgid "Could not confirm that the previous route settings were restored."
+msgstr "無法確認原有路由設定是否已還原。"
+
+msgid "Could not confirm the route settings. Reopen XRoute and check them."
+msgstr "無法確認路由設定。請重新開啟 XRoute 並檢查設定。"
+
+msgid "Could not save route settings."
+msgstr "無法儲存路由設定。"
+
+msgid "No route settings to apply."
+msgstr "沒有需要套用的路由設定。"
+
+msgid "Route settings applied."
+msgstr "路由設定已套用。"
+
+msgid "Route settings saved. Routing is disabled."
+msgstr "設定已儲存。路由已關閉。"
+
+msgid "Could not access route settings."
+msgstr "無法存取路由設定。"
+
+msgid "Could not open the route editor."
+msgstr "無法開啟路由編輯器。"
+
+msgid "Route draft saved in this tab."
+msgstr "路由草稿已儲存在此分頁。"
+
+msgid "Route settings changed in another tab. Review your draft and reset it before applying again."
+msgstr "路由設定已在其他分頁變更。請檢查草稿，重設後再套用。"
+
+msgid "The route editing session expired. Reset the draft to reopen the editor."
+msgstr "路由編輯工作階段已過期。請重設草稿以重新開啟編輯器。"
+
+msgid "This source is used by a route draft."
+msgstr "此來源正在被路由草稿使用。"
+
+msgid "Automatically detected addresses"
+msgstr "自動偵測到的位址"
+
+msgid "Apply or reset the subscription draft before starting a connection wizard."
+msgstr "請先套用或重設訂閱草稿，再啟動連線精靈。"
+
+msgid "Connection settings changed in another tab. Reset the draft before applying new changes."
+msgstr "連線設定已在其他分頁中變更。套用新變更前請重設草稿。"
+
+msgid "OpenWrt is applying other settings. Wait and try again."
+msgstr "OpenWrt 正在套用其他設定。請稍後再試。"
+
+msgid "The router discarded the expired subscription draft. Review your changes before applying again."
+msgstr "路由器已捨棄過期的訂閱草稿。請檢查變更後再套用。"
+
+msgid "The router discarded the expired route draft. Review your changes before applying again."
+msgstr "路由器已捨棄逾期的路由草稿。請先檢查設定再套用。"
+
+msgid "Check the tunnel transport, SNI and UDP ports. Enter two to eight distinct ports separated by commas."
+msgstr "傳輸協定、SNI 或 UDP 連接埠設定無效。請輸入兩個至八個不同的連接埠，以逗號分隔。"
+
+msgid "MASQUE transport"
+msgstr "MASQUE 傳輸協定"
+
+msgid "TLS server name (SNI, optional)"
+msgstr "TLS 伺服器名稱（SNI，選填）"
+
+msgid "Fragment TLS ClientHello"
+msgstr "將 TLS ClientHello 分片"
+
+msgid "Send UDP noise before tunnel packets"
+msgstr "在隧道封包前傳送 UDP 雜訊"
+
+msgid "UDP ports for new connections (optional)"
+msgstr "新連線的 UDP 連接埠（選填）"
+
+msgid "TLS fragmentation"
+msgstr "TLS 分片"
+
+msgid "UDP noise"
+msgstr "UDP 雜訊"
+
+msgid "UDP ports: %s"
+msgstr "UDP 連接埠：%s"
+
+msgid "A saved connection has similar MASQUE settings: %s"
+msgstr "已有連線使用相似的 MASQUE 設定：%s"
+
+msgid "Create another connection"
+msgstr "再建立一個連線"
+
+msgid "Advanced tunnel options"
+msgstr "進階隧道設定"
+
+msgid "Chinese marketplaces"
+msgstr "中國電商平台"
+
+msgid "Taobao, Tmall, JD and Pinduoduo."
+msgstr "淘寶、天貓、京東和拼多多。"
+
+msgid "Service network database is unavailable or too large."
+msgstr "服務網路資料庫無法使用或超過大小限制。"
+
+msgid "Could not confirm the update check. Try again."
+msgstr "無法確認更新檢查已啟動。請再試一次。"
+
+msgid "Choose configuration file"
+msgstr "選擇設定檔"
+
+msgid "Replace configuration"
+msgstr "替換設定"
+
+msgid "Cancel replacement"
+msgstr "取消替換"
+
+msgid "Delete source"
+msgstr "刪除來源"
+
+msgid "Delete source?"
+msgstr "刪除來源？"
+
+msgid "The source “%s” will be removed when you apply settings."
+msgstr "套用設定後將刪除來源「%s」。"
+
+msgid "Refresh subscription"
+msgstr "更新訂閱"
+
+msgid "Retry loading"
+msgstr "重試載入"
+
+msgid "The source was saved, but other pending changes could not be moved. Reopen the editor and review the draft."
+msgstr "來源已儲存，但無法轉移其他待處理的變更。請重新開啟編輯器並檢查草稿。"
+
+msgid "Choose the proxy protocol: SOCKS5 or HTTP."
+msgstr "請選擇代理協定：SOCKS5 或 HTTP。"
+
+msgid "Entry nodes"
+msgstr "入口節點"
+
+msgid "Choose a non-WireGuard exit when using a subscription as the entry."
+msgstr "使用訂閱作為入口時，請選擇非 WireGuard 的出口。"
+
+msgid "Leave empty to use all compatible standalone nodes."
+msgstr "留空以使用所有相容的獨立節點。"
+
+msgid "Sign in again to continue editing in this tab."
+msgstr "請重新登入以繼續在此分頁編輯。"
+
+msgid "Could not sign in. Check the password and try again."
+msgstr "無法登入。請檢查密碼後再試。"
+
+msgid "Log in"
+msgstr "登入"
+
+msgid "Password"
+msgstr "密碼"
+
+msgid "Session expired"
+msgstr "工作階段已過期"
+
+msgid "Username"
+msgstr "使用者名稱"
+
+msgid "DNS settings changed in another tab. Reopen this page to review your saved draft."
+msgstr "DNS 設定已在另一個分頁中變更。請重新開啟此頁以檢查已儲存的草稿。"

@@ -169,6 +169,9 @@ type Config struct {
 	// If set too high, the path might not support packets of that size, leading to a timeout of the QUIC handshake.
 	// Values below 1200 are invalid.
 	InitialPacketSize uint16
+	// MaxUDPPayloadSize is the receive limit advertised to the peer.
+	// Zero retains the default transport fingerprint. Nonzero values below 1200 are clipped to 1200.
+	MaxUDPPayloadSize uint16
 	// DisablePathMTUDiscovery disables Path MTU Discovery (RFC 8899).
 	// This allows the sending of QUIC packets that fully utilize the available MTU of the path.
 	// Path MTU discovery is only available on systems that allow setting of the Don't Fragment (DF) bit.

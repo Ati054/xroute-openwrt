@@ -137,7 +137,7 @@ func templateSettings(store *fakeStore, auth map[string]interface{}, secrets []s
 func newTemplateBackend(t *testing.T, store *fakeStore, auth map[string]interface{}, secrets []string) *templateStorage {
 	t.Helper()
 	settings := templateSettings(store, auth, secrets)
-	storage, err := newTemplateStorage(settings, settings.ProtocolSettings.(*Config))
+	storage, err := newTemplateStorage(context.Background(), settings, settings.ProtocolSettings.(*Config))
 	if err != nil {
 		t.Fatalf("newTemplateStorage: %v", err)
 	}
@@ -290,7 +290,7 @@ func TestTemplateConcurrency(t *testing.T) {
 	raw, _ := json.Marshal(tmpl)
 	cfg.Template = string(raw)
 
-	storage, err := newTemplateStorage(settings, cfg)
+	storage, err := newTemplateStorage(context.Background(), settings, cfg)
 	if err != nil {
 		t.Fatalf("newTemplateStorage: %v", err)
 	}
@@ -383,7 +383,7 @@ func hrefSettings(store *hrefStore) *internet.MemoryStreamConfig {
 func TestTemplateTwoStep(t *testing.T) {
 	store := newHrefStore(t)
 	settings := hrefSettings(store)
-	storage, err := newTemplateStorage(settings, settings.ProtocolSettings.(*Config))
+	storage, err := newTemplateStorage(context.Background(), settings, settings.ProtocolSettings.(*Config))
 	if err != nil {
 		t.Fatalf("newTemplateStorage: %v", err)
 	}

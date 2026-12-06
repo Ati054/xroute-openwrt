@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/Ati054/xroute-openwrt/internal/settings"
@@ -16,6 +17,9 @@ func TestSubscriptionURLReloadDoesNotRequestCoreRestart(t *testing.T) {
 		{"fetch-path", func(s *settings.Subscription) { s.FetchVia = "direct-only" }},
 		{"interval", func(s *settings.Subscription) { s.UpdateSeconds = 21600 }},
 		{"daily", func(s *settings.Subscription) { s.UpdateMode, s.UpdateTime = "daily", "03:00" }},
+		{"manual-input", func(s *settings.Subscription) {
+			s.URL, s.Kind, s.InputRef, s.UpdateMode = "", "manual", strings.Repeat("a", 64), "manual"
+		}},
 	} {
 		t.Run(change.name, func(t *testing.T) {
 			previous, next := reloadFixture(), reloadFixture()

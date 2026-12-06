@@ -1,12 +1,58 @@
 'use strict';
 'require baseclass';
-'require form';
+'require fs';
 'require uci';
 'require view.resproxy.safe_dom as safeDOM';
 'require view.resproxy.name_filter as nameFilter';
 'require view.resproxy.entity_names as entityNames';
 
 var E = safeDOM.create;
+
+function deferredInventory() {
+ var inventory = {}, request;
+ inventory.invalidate = function() { request = null; };
+ inventory.load = function() {
+  if (request) return request;
+  var pending = fs.read_direct('/var/run/resproxy/location-inventory-v2.json', 'json').catch(function() {
+   return fs.exec_direct('/usr/libexec/resproxy-locations', [], 'json');
+  }).then(function(data) {
+   if (request !== pending) return inventory.load();
+   return Object.assign(inventory, {nodes:data.nodes || [], locations:data.locations || [], regions:data.regions || {}});
+  }, function(error) {
+   if (request !== pending) return inventory.load();
+   request = null;
+   throw error;
+  });
+  return request = pending;
+ };
+ return inventory;
+}
+
+function whenInventoryVisible(inventory, renderPicker) {
+ if (!inventory.load || inventory.nodes) return renderPicker();
+ var message = E('p', { role:'status' }, _('Loading…')), loading;
+ var retry = E('button', { type:'button', 'class':'cbi-button', hidden:'', click:load }, _('Refresh'));
+ var content = E('div', { 'class':'sbg-location-picker' }, [message,retry]);
+ function load() {
+  if (loading) return loading;
+  message.textContent = _('Loading…');
+  retry.hidden = true;
+  loading = inventory.load().then(function() { if (content.isConnected) content.replaceWith(renderPicker()); }).catch(function() {
+   message.textContent = _('Catalog read failed.');
+   retry.hidden = false;
+  }).finally(function() { loading = null; });
+  return loading;
+ }
+ var observer = new IntersectionObserver(function(entries) {
+  if (!content.isConnected) { observer.disconnect(); return; }
+  if (!entries.some(function(entry) { return entry.isIntersecting; })) return;
+  observer.disconnect();
+  load();
+ });
+ observer.observe(content);
+ content.addEventListener('sbg-load-inventory', function() { observer.disconnect(); load(); });
+ return content;
+}
 
 function list(value) { return Array.isArray(value) ? value.slice() : (value ? String(value).trim().split(/\s+/) : []); }
 function name(value) { return String(value || '').toLowerCase().trim().replace(/[\uFE0E\uFE0F]/g, ''); }
@@ -17,6 +63,7 @@ function nodeLabel(node, sourceTitle) {
   name(title).split(/[^a-z0-9]+/).indexOf(protocol) >= 0;
  var parts = [title, sourceTitle || node.subscription];
  if (protocol && !mentioned) parts.push(protocol === 'hysteria2' ? 'Hysteria 2' : protocol.toUpperCase());
+ if (node.transport === 'xdrive' && name(title).split(/[^a-z0-9]+/).indexOf('xdrive') < 0) parts.push('XDRIVE');
  return parts.filter(Boolean).join(' · ');
 }
 function matches(token, node, regions) {
@@ -35,37 +82,54 @@ function matches(token, node, regions) {
  }
  return false;
 }
-function eligible(state, node, parsed) {
+function eligible(state, node, parsed, managedSource) {
+ if (managedSource && state.source !== '*' && state.source !== node.subscription) return false;
  if (state.kind !== 'filter') return true;
  if (state.source !== '*' && state.source !== node.subscription) return false;
  if (state.countries.length && state.countries.indexOf(node.country) < 0) return false;
- if (state.protocols.length && state.protocols.indexOf(node.protocol) < 0) return false;
+ if (state.protocols.length && state.protocols.indexOf(node.protocol) < 0 &&
+     (node.transport !== 'xdrive' || state.protocols.indexOf('xdrive') < 0)) return false;
  parsed = parsed || { include:nameFilter.parse(state.include), exclude:nameFilter.parse(state.exclude) };
  return !parsed.include.error && !parsed.exclude.error && nameFilter.matches(node.label, parsed.include, true) &&
   !nameFilter.matches(node.label, parsed.exclude, false);
 }
-function candidates(state, inventory) {
+function candidates(state, inventory, managedSource) {
  var claimed = {}, result = [];
  var parsed = { include:nameFilter.parse(state.include), exclude:nameFilter.parse(state.exclude) };
  var order = state.kind === 'filter' ? ['all:*'] : state.order;
  order.forEach(function(token) {
   inventory.nodes.forEach(function(node) {
-   if (!claimed[node.id] && matches(token, node, inventory.regions) && eligible(state, node, parsed)) {
+   if (!claimed[node.id] && matches(token, node, inventory.regions) && eligible(state, node, parsed, managedSource)) {
     claimed[node.id] = true; result.push(node);
    }
   });
  });
  return result;
 }
-function picker(option, section, hidden, state, inventory) {
- var allSourceNames=entityNames.labels('subscription'), sourceNames=Object.create(null);
- var configuredSources=uci.sections('resproxy','subscription');
+function configuredSourceNames(data) {
+ var config=data || uci;
+ var allSourceNames=entityNames.labels('subscription',config), sourceNames=Object.create(null);
+ var configuredSources=config.sections('resproxy','subscription');
  configuredSources.forEach(function(source) { if(source.id) sourceNames[source.id]=allSourceNames[source.id]; });
  // The older single-source setting is a fallback only when no modern source
  // exists, matching the backend's source-selection contract.
- if(!configuredSources.length && uci.get('resproxy','main','subscription_url')) {
-  var legacyID=uci.get('resproxy','main','provider_id') || 'primary';sourceNames[legacyID]=allSourceNames[legacyID];
+ if(!configuredSources.length && config.get('resproxy','main','subscription_url')) {
+  var legacyID=config.get('resproxy','main','provider_id') || 'primary';sourceNames[legacyID]=allSourceNames[legacyID];
  }
+ return sourceNames;
+}
+function countCandidates(state, inventory, source, data) {
+ var configured=configuredSourceNames(data);
+ var nodes=(inventory?.nodes || []).filter(function(node) { return Object.hasOwn(configured,node.subscription); });
+ state=state || {kind:'filter',countries:[],protocols:[],include:'',exclude:''};
+ return candidates(Object.assign({},state,{source:source || '*'}),{nodes:nodes,regions:inventory?.regions || {}},true).length;
+}
+function hasCandidates(state, inventory, source, data) {
+ return countCandidates(state,inventory,source,data)>0;
+}
+function picker(state, inventory, selectionMode, onChange, managedSource, data, manualOnly) {
+ var config=data || uci;
+ var sourceNames = configuredSourceNames(config);
  function sourceTitle(id) { return sourceNames[id] || _('Unavailable subscription'); }
  var regions = inventory.regions || {}, nodes = (inventory.nodes || []).filter(function(node) {
   return Object.prototype.hasOwnProperty.call(sourceNames,node.subscription);
@@ -73,7 +137,6 @@ function picker(option, section, hidden, state, inventory) {
  inventory = { regions: regions, nodes: nodes, locations: locations };
  var regionTitles = { europe:_('Europe'), asia:_('Asia'), america:_('Americas'), africa:_('Africa'), oceania:_('Oceania'), other:_('Other regions') };
  var regionOrder = ['europe', 'asia', 'america', 'africa', 'oceania', 'other'];
- var selectionMode = uci.get('resproxy', section, 'mode') || 'best';
  function countryRegion(code) { return regionOrder.find(function(key) { return key !== 'other' && (regions[key] || {})[code]; }) || 'other'; }
  function groupedCountries(codes) {
   return regionOrder.map(function(key) { return { key:key, countries:codes.filter(function(code) { return countryRegion(code) === key; }).sort(function(a, b) { return countryLabel(a).localeCompare(countryLabel(b), languages); }) }; }).filter(function(group) { return group.countries.length; });
@@ -83,7 +146,7 @@ function picker(option, section, hidden, state, inventory) {
  function countryLabel(code) { return code ? (displayNames ? displayNames.of(code) : code) + ' (' + code + ')' : _('Without country'); }
  var sourceIDs = [];
  nodes.forEach(function(node) { if (sourceIDs.indexOf(node.subscription) < 0) sourceIDs.push(node.subscription); });
- uci.sections('resproxy', 'subscription').forEach(function(source) { if (source.id && sourceIDs.indexOf(source.id) < 0) sourceIDs.push(source.id); });
+ config.sections('resproxy', 'subscription').forEach(function(source) { if (source.id && sourceIDs.indexOf(source.id) < 0) sourceIDs.push(source.id); });
  if (state.source !== '*' && sourceIDs.indexOf(state.source) < 0) sourceIDs.push(state.source);
  var countries = Array.from(new Set(nodes.map(function(node) { return node.country; }).filter(Boolean))).sort();
  state.countries.forEach(function(code) { if (countries.indexOf(code) < 0) countries.push(code); });
@@ -94,17 +157,26 @@ function picker(option, section, hidden, state, inventory) {
  var search = E('input', { type: 'search', placeholder: _('Country, city or node name'), 'aria-label': _('Find in list') });
  var query = '', queryFilter = nameFilter.parse(''), expanded = {};
  root.addEventListener('sbg-selection-mode', function(event) { selectionMode = event.detail; renderChosen(); });
+ root.addEventListener('sbg-selection-source', function(event) {
+  if (state.source === event.detail) return;
+  state.source = event.detail;
+  refresh();
+ });
  function sync() {
-  var element = option.getUIElement(section);
-  if (element) { element.setValue(JSON.stringify(state)); element.triggerValidation(); }
-  root.dispatchEvent(new CustomEvent('widget-change', { bubbles: true }));
-  renderChosen(); renderPreview(); renderFilterSummaries();
+  if (onChange) {
+   onChange(state);
+   root.dispatchEvent(new CustomEvent('widget-change', { bubbles: true }));
+  }
+  renderChosen(); renderPreview();
+  if (!manualOnly) renderFilterSummaries();
  }
  function refresh(token) {
+  var scrollTop = browser.scrollTop;
   Array.prototype.forEach.call(browser.querySelectorAll('details'), function(detail) { expanded[detail.dataset.group] = detail.open; });
   renderBrowser(); sync();
+  browser.scrollTop = scrollTop;
   if (token) Array.prototype.some.call(browser.querySelectorAll('input[type=checkbox]'), function(input) {
-   if (input.value === token) { input.focus(); return true; } return false;
+   if (input.value === token) { input.focus({preventScroll:true}); return true; } return false;
   });
  }
  function label(token) {
@@ -140,13 +212,14 @@ function picker(option, section, hidden, state, inventory) {
  }
  var previewQuery = '', previewOpen = false;
  function renderPreview() {
-  var found = candidates(state, inventory);
+  var found = candidates(state, inventory, managedSource);
   preview.replaceChildren(E('strong', {}, _('Matching nodes: %d').format(found.length)));
   if (!found.length) {
    preview.appendChild(E('p', {}, _('No matching nodes. This list will not use another location automatically.'))); return;
   }
   function table() {
    var lookup = E('input', { type:'search', value:previewQuery, placeholder:_('Find a node'), 'aria-label':_('Find a node') });
+   var count=E('p',{'class':'sbg-muted',role:'status',hidden:''});
    var body = E('tbody'), scroll = E('div', { 'class':'sbg-matching-scroll', tabindex:'0', 'aria-label':_('Matching nodes') },
     E('table', { 'class':'sbg-matching-table' }, [
      E('thead', {}, E('tr', {}, [_('Node'), _('Subscription'), _('Protocol')].map(function(title) { return E('th', { scope:'col' }, title); }))), body
@@ -154,16 +227,20 @@ function picker(option, section, hidden, state, inventory) {
    function rows() {
     var query = nameFilter.parse(lookup.value);
     body.replaceChildren();
-    found.forEach(function(node) {
-     if (!nameFilter.matches(node.label, query, true, [sourceTitle(node.subscription), node.protocol].join(' '))) return;
+    var matching=found.filter(function(node) {
+     return nameFilter.matches(node.label, query, true, [sourceTitle(node.subscription), node.protocol].join(' '));
+    });
+    for (var node of matching.slice(0,50)) {
      body.appendChild(E('tr', { 'data-node-id':node.id }, [E('td', {dir:'auto'}, node.label), E('td', {dir:'auto'}, sourceTitle(node.subscription)),
       E('td', {}, node.protocol === 'hysteria2' ? 'Hysteria 2' : String(node.protocol || '').toUpperCase())]));
-    });
+    }
+    count.hidden=matching.length<=50;
+    count.textContent=count.hidden ? '' : _('Showing %d of %d nodes').format(50,matching.length);
     if (!body.children.length) body.appendChild(E('tr', {}, E('td', { colspan:'3' }, _('No matching nodes.'))));
     scroll.scrollTop = 0;
    }
    lookup.addEventListener('input', function() { previewQuery = lookup.value; rows(); });
-   rows(); return E('div', { 'class':'sbg-matching-list' }, [lookup, scroll]);
+   rows(); return E('div', { 'class':'sbg-matching-list' }, [lookup,count,scroll]);
   }
   if (state.kind === 'filter') preview.appendChild(table());
   else {
@@ -173,17 +250,28 @@ function picker(option, section, hidden, state, inventory) {
    populate(); preview.appendChild(detail);
   }
  }
- function checkbox(token, title, members) {
+ function checkbox(token, title, members, group) {
   var selected = state.order.indexOf(token) >= 0;
   var parent = !selected && state.order.some(function(other) { return members.length && members.every(function(node) { return matches(other, node, regions); }); });
   var input = E('input', { type: 'checkbox', value: token, checked: selected || parent ? '' : null, disabled: parent ? '' : null, 'aria-label': title });
-  input.indeterminate = !selected && !parent && members.some(function(node) { return state.order.some(function(other) { return matches(other, node, regions); }); });
+  var matched = selected || parent ? members.length : members.filter(function(node) {
+   return state.order.some(function(other) { return matches(other, node, regions); });
+  }).length;
+  input.indeterminate = !selected && !parent && matched > 0;
+  if (input.indeterminate) {
+   title += ' (' + _('%d of %d').format(matched, members.length) + ')';
+   input.setAttribute('aria-label', title);
+  } else if (group) {
+   title += ' (' + members.length + ')';
+   input.setAttribute('aria-label', title);
+  }
   input.addEventListener('click', function(event) { event.stopPropagation(); });
   input.addEventListener('change', function() {
    if (input.checked) {
+    var memberIDs = new Set(members.map(function(member) { return member.id; }));
     state.order = state.order.filter(function(other) {
      var otherMembers = nodes.filter(function(node) { return matches(other, node, regions); });
-     return !otherMembers.length || !otherMembers.every(function(node) { return members.some(function(member) { return member.id === node.id; }); });
+     return !otherMembers.length || !otherMembers.every(function(node) { return memberIDs.has(node.id); });
     });
     state.order.push(token);
    } else state.order = state.order.filter(function(value) { return value !== token; });
@@ -192,59 +280,88 @@ function picker(option, section, hidden, state, inventory) {
   return E('label', {}, [input, E('span', {}, title)]);
  }
  function detail(key, title, children) {
-  return E('details', { 'data-group': key, open: expanded[key] || query ? '' : null }, [E('summary', {}, title)].concat(children));
+  var disclosure = E('details', { 'data-group': key, open: expanded[key] || query ? '' : null }, E('summary', {}, title));
+  function populate() {
+   if (disclosure.open && disclosure.childElementCount === 1) disclosure.append(...children());
+  }
+  disclosure.addEventListener('toggle', function() { if (!query) expanded[key] = disclosure.open; populate(); });
+  populate();
+  return disclosure;
  }
  function visible(node) { return nameFilter.matches(node.label, queryFilter, true, [node.country, countryLabel(node.country), regionTitles[countryRegion(node.country)], node.city, sourceTitle(node.subscription)].join(' ')); }
  function nodeOption(node) { return checkbox(node.value, nodeLabel(node,sourceTitle(node.subscription)), [node]); }
  function renderBrowser() {
   browser.replaceChildren(); browser.hidden = state.kind !== 'manual'; search.parentNode.hidden = browser.hidden; view.parentNode.hidden = browser.hidden;
   if (browser.hidden) return;
-  if (!nodes.length) { browser.appendChild(E('p', {}, _('No subscription nodes loaded. Add or update a subscription first.'))); return; }
+  var scope = managedSource && state.source !== '*';
+  var visibleNodes = scope ? nodes.filter(function(node) { return node.subscription === state.source; }) : nodes;
   if (state.view === 'subscription') {
    sourceIDs.forEach(function(source) {
-    var members = nodes.filter(function(node) { return node.subscription === source; });
+    if (scope && source !== state.source) return;
+    var members = visibleNodes.filter(function(node) { return node.subscription === source; });
     var shown = members.filter(visible);
-    if (shown.length) browser.appendChild(detail('source:' + source,
-     checkbox('subscription:' + encodeURIComponent(source), sourceTitle(source) + ' (' + members.length + ')', members), shown.map(nodeOption)));
+    if (shown.length || managedSource && !query && Object.hasOwn(sourceNames,source)) {
+     var group = checkbox('subscription:' + encodeURIComponent(source), sourceTitle(source), members, true);
+     browser.appendChild(shown.length ? detail('source:' + source, group, function() { return shown.map(nodeOption); }) : group);
+    }
    });
   } else {
-   var codes = Array.from(new Set(nodes.map(function(node) { return node.country; })));
+   var codes = Array.from(new Set(visibleNodes.map(function(node) { return node.country; })));
    groupedCountries(codes).forEach(function(group) {
-    var regionMembers = nodes.filter(function(node) { return countryRegion(node.country) === group.key; });
+    var regionMembers = visibleNodes.filter(function(node) { return countryRegion(node.country) === group.key; });
     var countryRows = [];
     group.countries.forEach(function(country) {
      var members = regionMembers.filter(function(node) { return node.country === country; });
      var shown = members.filter(visible);
      if (!shown.length) return;
-     var content = [];
-     Array.from(new Set(shown.map(function(node) { return node.city; }))).sort().forEach(function(town) {
-      var townNodes = members.filter(function(node) { return node.city === town; });
-      var location = locations.find(function(item) { return item.country === country && item.city === town; });
-      var children = townNodes.filter(visible).map(nodeOption);
-      if (town && location) content.push(detail('city:' + location.value, checkbox(location.value, town + ' (' + townNodes.length + ')', townNodes), children));
-      else content = content.concat(children);
-     });
-     countryRows.push(detail('country:' + country, country ? checkbox('country:' + country, countryLabel(country) + ' (' + members.length + ')', members) : countryLabel(''), content));
+     countryRows.push(detail('country:' + country, country ? checkbox('country:' + country, countryLabel(country), members, true) : countryLabel(''), function() {
+      var memberTowns = new Map(), shownTowns = new Map();
+      function addTown(index, node) {
+       if (!index.has(node.city)) index.set(node.city, []);
+       index.get(node.city).push(node);
+      }
+      members.forEach(function(node) { addTown(memberTowns, node); });
+      shown.forEach(function(node) { addTown(shownTowns, node); });
+      return Array.from(shownTowns.keys()).sort().flatMap(function(town) {
+       var townNodes = memberTowns.get(town);
+       var location = locations.find(function(item) { return item.country === country && item.city === town; });
+       var children = function() { return shownTowns.get(town).map(nodeOption); };
+       return town && location ? [detail('city:' + location.value, checkbox(location.value, town, townNodes, true), children)] : children();
+      });
+     }));
     });
     if (countryRows.length) browser.appendChild(detail('region:' + group.key,
-     checkbox('region:' + group.key, regionTitles[group.key] + ' (' + regionMembers.length + ')', regionMembers), countryRows));
+     checkbox('region:' + group.key, regionTitles[group.key], regionMembers, true), function() { return countryRows; }));
    });
   }
+  if (!visibleNodes.length && !browser.childElementCount)
+   browser.appendChild(E('p', {}, _('No subscription nodes loaded. Add or update a subscription first.')));
  }
  function control(title, node, hint) { return E('label', { 'class': 'sbg-location-control' }, [E('span', {}, title), node].concat(hint ? [E('small', {}, hint)] : [])); }
  function select(title, choices, current, change) {
   var input = E('select', { 'aria-label': title }, choices.map(function(item) { return E('option', { value: item[0], selected: item[0] === current ? '' : null }, item[1]); }));
   input.addEventListener('change', function() { change(input.value); refresh(); }); return input;
  }
- var kind = select(_('Node selection'), [['manual', _('Choose locations')], ['filter', _('By filter')]], state.kind, function(value) { state.kind = value; root.dataset.kind = value; filterBox.hidden = value !== 'filter'; });
- var view = select(_('Display order'), [['countries', _('By country')], ['subscription', _('As in subscription')]], state.view, function(value) { state.view = value; });
- var toolbar = E('div', { 'class': 'sbg-location-toolbar' }, [control(_('Node selection'), kind), control(_('Display order'), view), control(_('Find in list'), search)]);
+ var view = select(_('Display order'), [['countries', _('By country')], ['subscription', managedSource ? _('Subscriptions') : _('As in subscription')]], state.view, function(value) { state.view = value; });
+ var toolbar = E('div', { 'class': 'sbg-location-toolbar' });
+ if (!manualOnly) {
+  var kind = select(_('Node selection'), [['manual', _('Choose locations')], ['filter', _('By filter')]], state.kind, function(value) { state.kind = value; root.dataset.kind = value; filterBox.hidden = value !== 'filter'; });
+  toolbar.appendChild(control(_('Node selection'), kind));
+ }
+ toolbar.append(control(_('Display order'), view), control(_('Find in list'), search));
  root.appendChild(toolbar);
  root.appendChild(chosen);
  root.appendChild(browser);
+ search.addEventListener('input', function() { query = name(search.value); queryFilter = nameFilter.parse(search.value); renderBrowser(); });
+ if (manualOnly) {
+  root.appendChild(preview);
+  renderChosen(); renderBrowser(); renderPreview();
+  return root;
+ }
  var filterBox = E('div', { 'class': 'sbg-location-filter', hidden: state.kind !== 'filter' ? '' : null });
  var filterPrimary = E('div', { 'class':'sbg-location-filter-primary' });
- filterPrimary.appendChild(E('fieldset', { 'class':'sbg-location-filter-section' }, [E('legend', {}, _('Subscription')),
+ if (managedSource) filterPrimary.classList.add('sbg-location-filter-managed');
+ else filterPrimary.appendChild(E('fieldset', { 'class':'sbg-location-filter-section' }, [E('legend', {}, _('Subscription')),
   select(_('Filter subscription'), [['*', _('All subscriptions')]].concat(sourceIDs.map(function(id) { return [id, sourceTitle(id)]; })), state.source, function(value) { state.source = value; })]));
  filterBox.appendChild(filterPrimary);
  function checkList(choices, key) {
@@ -313,7 +430,12 @@ function picker(option, section, hidden, state, inventory) {
  });
  var countryFilters = E('div', { 'class':'sbg-country-picker' }, [countrySearch, countryList]);
  filterPrimary.appendChild(filterSection(_('Countries'), _('All countries'), 'countries', countryLabel, countryFilters));
- var protocolChoices = Array.from(new Set(nodes.map(function(node) { return node.protocol; }).concat(state.protocols))).filter(Boolean).sort().map(function(protocol) { return [protocol, protocol === 'hysteria2' ? 'Hysteria 2' : protocol.toUpperCase()]; });
+ var protocolKeys = new Set(state.protocols);
+ nodes.forEach(function(node) {
+  if (node.protocol) protocolKeys.add(node.protocol);
+  if (node.transport === 'xdrive') protocolKeys.add('xdrive');
+ });
+ var protocolChoices = Array.from(protocolKeys).sort().map(function(protocol) { return [protocol, protocol === 'hysteria2' ? 'Hysteria 2' : protocol.toUpperCase()]; });
  filterPrimary.appendChild(filterSection(_('Protocols'), _('All protocols'), 'protocols', function(value) {
   var choice = protocolChoices.find(function(item) { return item[0] === value; }); return choice ? choice[1] : value;
  }, checkList(protocolChoices, 'protocols')));
@@ -325,47 +447,33 @@ function picker(option, section, hidden, state, inventory) {
  filterBox.appendChild(E('p', {}, _('Filter membership is recalculated when subscriptions update. Matching nodes keep their subscription order.')));
  root.appendChild(filterBox);
  root.appendChild(preview);
- search.addEventListener('input', function() { query = name(search.value); queryFilter = nameFilter.parse(search.value); renderBrowser(); });
  renderChosen(); renderBrowser(); renderPreview(); renderFilterSummaries();
  return root;
 }
-var Option = form.Value.extend({
- setMode: function(section, mode) {
-  var input = this.map.findElement('id', this.cbid(section));
-  var row = input && input.closest('.cbi-value');
-  var root = row && row.querySelector('.sbg-location-picker');
-  if (root) root.dispatchEvent(new CustomEvent('sbg-selection-mode', { detail:mode }));
- },
- cfgvalue: function(section) {
-  var order = list(uci.get('resproxy', section, 'selection_order'));
-  return JSON.stringify({ order: order.filter(function(value) { return value !== 'all:*'; }),
-   kind: order.indexOf('all:*') >= 0 ? 'filter' : 'manual', view: uci.get('resproxy', section, 'selection_view') || 'countries',
-   source: uci.get('resproxy', section, 'selection_source') || '*', countries: list(uci.get('resproxy', section, 'selection_countries')),
-   protocols: list(uci.get('resproxy', section, 'selection_protocols')), include: uci.get('resproxy', section, 'selection_include') || '', exclude: uci.get('resproxy', section, 'selection_exclude') || '' });
- },
- renderWidget: function(section, index, value) {
-  var state = JSON.parse(value);
-  this.messages = this.messages || {};
-  this.messages[section] = E('p', { role: 'alert', hidden: '' });
-  var hidden = form.Value.prototype.renderWidget.call(this, section, index, value);
-  var content = picker(this, section, hidden, state, this.inventory);
-  if (this.map.readonly) Array.prototype.forEach.call(content.querySelectorAll('input,select,button'), function(input) { input.disabled = true; });
-  return E('div', {}, [E('div', { style: 'display:none' }, hidden), content, this.messages[section]]);
- },
- validate: function(section, value) {
-  var state = JSON.parse(value);
-  var error = state.kind === 'manual' && !state.order.length ? _('Select at least one country, city or node, or configure a filter.') :
-   state.kind === 'filter' ? nameFilter.errorMessage(nameFilter.parse(state.include).error || nameFilter.parse(state.exclude).error) : '';
-  if (this.messages && this.messages[section]) { this.messages[section].textContent = error; this.messages[section].hidden = !error; }
-  return error || true;
- },
- write: function(section, value) {
-  var state = JSON.parse(value), filtered = state.kind === 'filter';
-  uci.set('resproxy', section, 'selection_order', filtered ? ['all:*'] : state.order);
-  uci.set('resproxy', section, 'selection_view', state.view);
-  var fields = { selection_source: filtered ? state.source : '', selection_countries: filtered ? state.countries : [],
-   selection_protocols: filtered ? state.protocols : [], selection_include: filtered ? state.include.trim() : '', selection_exclude: filtered ? state.exclude.trim() : '' };
-  Object.keys(fields).forEach(function(key) { if (fields[key].length) uci.set('resproxy', section, key, fields[key]); else uci.unset('resproxy', section, key); });
- }
-});
-return baseclass.extend({ Option: Option });
+function selectionError(state) {
+ return state.kind === 'manual' && !state.order.length ? _('Select at least one country, city or node, or configure a filter.') :
+  state.kind === 'filter' ? nameFilter.errorMessage(nameFilter.parse(state.include).error || nameFilter.parse(state.exclude).error) : '';
+}
+var selectionFields=['selection_order','selection_view','selection_countries','selection_protocols','selection_include','selection_exclude'];
+function readSelection(section, data, prefix) {
+ var config=data || uci, backup=prefix==='backup_';
+ function read(key) { return config.get('resproxy',section,(prefix || '')+key); }
+ var order=list(read('selection_order'));
+ return {order:order.filter(function(value) { return value!=='all:*'; }),
+  kind:order.includes('all:*') || backup && !order.length ? 'filter' : 'manual',
+  view:read('selection_view') || (Object.keys(configuredSourceNames(config)).length>1 ? 'subscription' : 'countries'),
+  source:backup ? '*' : read('selection_source') || '*', countries:list(read('selection_countries')),
+  protocols:list(read('selection_protocols')), include:read('selection_include') || '', exclude:read('selection_exclude') || ''};
+}
+function writeSelection(section, state, managedSource, data, prefix) {
+ var config=data || uci;
+ prefix=prefix || '';
+ var filtered = state.kind === 'filter';
+ config.set('resproxy', section, prefix+'selection_order', filtered ? ['all:*'] : state.order);
+ config.set('resproxy', section, prefix+'selection_view', state.view);
+ var fields = { selection_countries: filtered ? state.countries : [],
+  selection_protocols: filtered ? state.protocols : [], selection_include: filtered ? state.include.trim() : '', selection_exclude: filtered ? state.exclude.trim() : '' };
+ if (!managedSource) fields.selection_source = filtered ? state.source : '';
+ Object.keys(fields).forEach(function(key) { if (fields[key].length) config.set('resproxy', section, prefix+key, fields[key]); else config.unset('resproxy', section, prefix+key); });
+}
+return baseclass.extend({ deferredInventory:deferredInventory, whenInventoryVisible:whenInventoryVisible, configuredSourceNames: configuredSourceNames, hasCandidates:hasCandidates, countCandidates:countCandidates, matches:matches, nodeLabel: nodeLabel, picker: picker, selectionError: selectionError, selectionFields:selectionFields, readSelection:readSelection, writeSelection:writeSelection });

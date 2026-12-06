@@ -59,6 +59,9 @@ message RoutingRule {
 
   // List of operating systems for matching the one Xray itself is running on.
   repeated string local_os = 23;
+
+  // Try these balancers in order when the previous balancer selects block.
+  repeated string fallback_balancing_tag = 24;
 }
 
 message WebhookConfig {

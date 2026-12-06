@@ -13,6 +13,9 @@ msgstr "New settings could not be applied. The last working configuration is act
 msgid "Package update"
 msgstr "Package update"
 
+msgid "GitHub request limit reached. Try again later."
+msgstr "GitHub request limit reached. Try again later."
+
 msgid "Package update failed."
 msgstr "Package update failed."
 
@@ -59,7 +62,7 @@ msgid "New source"
 msgstr "New source"
 
 msgid "New route list"
-msgstr "New route list"
+msgstr "New route"
 
 msgid "Keep this name after the first import."
 msgstr "Keep this name after the first import."
@@ -162,7 +165,7 @@ msgid "Choose available countries or cities from the catalog, or enter a selecto
 msgstr "Choose available countries or cities from the catalog, or enter a selector manually. In priority mode the order determines reserves. A city label can change when the provider renames it; country filters remain broader."
 
 msgid "Route lists"
-msgstr "Route lists"
+msgstr "Routes"
 
 msgid "Journal"
 msgstr "Journal"
@@ -270,7 +273,7 @@ msgid "Refresh requested. The previous route remains active until the new catalo
 msgstr "Refresh requested. The previous route remains active until the new catalog is validated and published."
 
 msgid "Route lists for devices"
-msgstr "Route lists for devices"
+msgstr "Routes for devices"
 
 msgid "Each route list selects locations and a failover mode for its client IP addresses. The first list is the default for unmatched devices. Changing route lists changes Xray routing configuration and requires a service restart when applied."
 msgstr "Each route list selects locations and a failover mode for its client IP addresses. The first list is the default for unmatched devices. Changing route lists changes Xray routing configuration and requires a service restart when applied."
@@ -288,7 +291,7 @@ msgid "Health checks"
 msgstr "Health checks"
 
 msgid "Route list ID"
-msgstr "Route list ID"
+msgstr "Route ID"
 
 msgid "Use 1–32 lowercase Latin letters, digits, or hyphens; start with a letter."
 msgstr "Use 1–32 lowercase Latin letters, digits, or hyphens; start with a letter."
@@ -390,7 +393,7 @@ msgid "Unable to read node health."
 msgstr "Unable to read node health."
 
 msgid "Route list"
-msgstr "Route list"
+msgstr "Route"
 
 msgid "Find a node"
 msgstr "Find a node"
@@ -485,6 +488,12 @@ msgstr "Unavailable"
 msgid "Not checked"
 msgstr "Not checked"
 
+msgid "Check is stale"
+msgstr "Check is stale"
+
+msgid "Stale reserve checks: %d"
+msgstr "Stale reserve checks: %d"
+
 msgid "Russian services through WAN"
 msgstr "Russian services through WAN"
 
@@ -514,6 +523,101 @@ msgstr "Russian service catalog"
 
 msgid "Rule databases"
 msgstr "Rule databases"
+
+msgid "Routing"
+msgstr "Routing"
+
+msgid "Connections"
+msgstr "Connections"
+
+msgid "Cascades, VPN and groups"
+msgstr "Cascades, VPN and separate exits"
+
+msgid "Use rule default"
+msgstr "Use rule default"
+
+msgid "Fallback connection"
+msgstr "Fallback connection"
+
+msgid "Connection settings"
+msgstr "Connection settings"
+
+msgid "Rename route"
+msgstr "Rename route"
+
+msgid "Expand route"
+msgstr "Show route settings"
+
+msgid "Collapse route"
+msgstr "Hide route settings"
+
+msgid "Done"
+msgstr "Done"
+
+msgid "Delete route"
+msgstr "Delete route"
+
+msgid "Egress"
+msgstr "Egress"
+
+msgid "Traffic"
+msgstr "Traffic"
+
+msgid "Multiple exits"
+msgstr "Multiple exits"
+
+
+msgid "Manage connections"
+msgstr "Manage connections"
+
+msgid "Route list is no longer available."
+msgstr "The route is no longer available."
+
+
+msgid "Unnamed rule"
+msgstr "Unnamed rule"
+
+msgid "Rule no longer exists"
+msgstr "Rule no longer exists"
+
+msgid "Unavailable group"
+msgstr "Exit unavailable"
+
+msgid "List proxy"
+msgstr "Route proxy"
+
+msgid "No matching rules"
+msgstr "No matching rules"
+
+msgid "Reorder or remove"
+msgstr "Reorder or remove"
+
+msgid "Add rule"
+msgstr "Add rule"
+
+msgid "Find a rule"
+msgstr "Find a rule"
+
+
+msgid "Manage rules"
+msgstr "Manage rules"
+
+msgid "Advanced settings"
+msgstr "Advanced settings"
+
+msgid "Operating mode"
+msgstr "Operating mode"
+
+msgid "Proxy"
+msgstr "Proxy"
+
+msgid "Add route list"
+msgstr "Add route"
+
+msgid "Add custom rule"
+msgstr "Add custom rule"
+
+
 
 msgid "Updates of selected rules"
 msgstr "Updates of selected rules"
@@ -645,7 +749,7 @@ msgid "Action"
 msgstr "Action"
 
 msgid "Proxy through this route list"
-msgstr "Proxy through this route list"
+msgstr "Use the route proxy"
 
 msgid "Domains — one per line"
 msgstr "Domains — one per line"
@@ -836,8 +940,8 @@ msgstr "Create a named rule, then select it in a route list. Domain and IP match
 msgid "For another country, create a named domain and IP rule under “Custom rules”, then select it in a route list."
 msgstr "For another country, create a named domain and IP rule under “Custom rules”, then select it in a route list."
 
-msgid "Inbound connection"
-msgstr "Inbound connection"
+msgid "Traffic source"
+msgstr "Traffic source"
 
 msgid "Transparent proxy"
 msgstr "Transparent proxy"
@@ -1023,7 +1127,7 @@ msgid "Traffic rules"
 msgstr "Traffic rules"
 
 msgid "Devices in this list"
-msgstr "Devices in this list"
+msgstr "Devices in this route"
 
 msgid "All devices"
 msgstr "All devices"
@@ -1602,7 +1706,7 @@ msgid "Services"
 msgstr "Services"
 
 msgid "Preset section"
-msgstr "Preset section"
+msgstr "Region"
 
 msgid "Choose a country or services."
 msgstr "Choose a country or services."
@@ -1694,8 +1798,8 @@ msgstr "Install an APK file"
 msgid "No updates available."
 msgstr "No updates available."
 
-msgid "When all proxies fail"
-msgstr "When all proxies fail"
+msgid "On proxy failure"
+msgstr "On proxy failure"
 
 msgid "Through WAN"
 msgstr "Through WAN"
@@ -2216,6 +2320,12 @@ msgstr "Telegram Web, APIs, official networks and calls."
 msgid "WhatsApp"
 msgstr "WhatsApp"
 
+msgid "Meta"
+msgstr "Meta"
+
+msgid "WhatsApp, Instagram, Facebook, Messenger and Threads."
+msgstr "WhatsApp, Instagram, Facebook, Messenger and Threads."
+
 msgid "WhatsApp Web, app and related calls."
 msgstr "WhatsApp Web, app and related calls."
 
@@ -2249,8 +2359,44 @@ msgstr "Claude, Claude Code, Anthropic API and first-party static assets; no bro
 msgid "Antigravity"
 msgstr "Antigravity"
 
-msgid "Antigravity and required Google AI APIs; no broad rule for google.com or googleapis.com."
-msgstr "Antigravity and required Google AI APIs; no broad rule for google.com or googleapis.com."
+msgid "Google Gemini"
+msgstr "Google Gemini"
+
+msgid "Threads"
+msgstr "Threads"
+
+msgid "X / Twitter"
+msgstr "X / Twitter"
+
+msgid "Twitch"
+msgstr "Twitch"
+
+msgid "Cursor"
+msgstr "Cursor"
+
+msgid "Grok / xAI"
+msgstr "Grok / xAI"
+
+msgid "Docker Hub"
+msgstr "Docker Hub"
+
+msgid "PlayStation Network"
+msgstr "PlayStation Network"
+
+msgid "Xbox"
+msgstr "Xbox"
+
+msgid "Epic Games"
+msgstr "Epic Games"
+
+msgid "Supercell"
+msgstr "Supercell"
+
+msgid "Gemini, NotebookLM, AI Studio and Antigravity."
+msgstr "Gemini, NotebookLM, AI Studio and Antigravity."
+
+msgid "Brawl Stars, Clash Royale and other Supercell games."
+msgstr "Brawl Stars, Clash Royale and other Supercell games."
 
 msgid "GitHub"
 msgstr "GitHub"
@@ -2315,6 +2461,24 @@ msgstr "Apply"
 msgid "Close"
 msgstr "Close"
 
+msgid "%d of %d"
+msgstr "%d of %d"
+
+msgid "Backup nodes"
+msgstr "Backup nodes"
+
+msgid "Primary nodes"
+msgstr "Primary nodes"
+
+msgid "Backup nodes: %d of %d"
+msgstr "Backup nodes: %d of %d"
+
+msgid "All nodes (%d)"
+msgstr "All nodes (%d)"
+
+msgid "Use all nodes"
+msgstr "Use all nodes"
+
 msgid "Dismiss"
 msgstr "Dismiss"
 
@@ -2360,9 +2524,6 @@ msgstr "Waiting for download"
 msgid "Attach rules to a route list and apply the settings. Missing databases load automatically while XRoute is running."
 msgstr "Attach rules to a route list and apply the settings. Missing databases load automatically while XRoute is running."
 
-msgid "All supported nodes are imported; data-size and storage limits still apply."
-msgstr "All supported nodes are imported; data-size and storage limits still apply."
-
 msgid "DNS errors: %s. Failed DNS resolution or routing."
 msgstr "DNS errors: %s. Failed DNS resolution or routing."
 
@@ -2382,7 +2543,7 @@ msgid "First add a subscription, a rule and a route list."
 msgstr "First add a subscription, a rule and a route list."
 
 msgid "Route list name"
-msgstr "Route list name"
+msgstr "Route name"
 
 msgid "For example: My subscription"
 msgstr "For example: My subscription"
@@ -2428,3 +2589,988 @@ msgstr "Unavailable selection"
 
 msgid "Rule changed during validation. Save again."
 msgstr "Rule changed during validation. Save again."
+
+msgid "Source type"
+msgstr "Source type"
+
+msgid "Connection or file"
+msgstr "Connection or file"
+
+msgid "Connection"
+msgstr "Connection"
+
+msgid "Paste a connection URI, WireGuard profile, JSON or YAML. Leave blank to keep the saved connection."
+msgstr "Paste a connection URI, WireGuard profile, JSON or YAML. Leave blank to keep the saved connection."
+
+msgid "Enter a connection or upload a file."
+msgstr "Enter a connection or upload a file."
+
+msgid "Upload configuration file"
+msgstr "Upload configuration file"
+
+msgid "File ready: %d nodes."
+msgstr "File ready: %d nodes."
+
+msgid "%d nodes ready to import. %d invalid or unsupported entries skipped."
+msgstr "%d nodes ready to import. %d invalid or unsupported entries skipped."
+
+msgid "Could not import the file."
+msgstr "Could not import the file."
+
+msgid "Connection input could not be imported. Check its format and settings."
+msgstr "Connection input could not be imported. Check its format and settings."
+
+msgid "Enter a supported connection profile within 8 MiB."
+msgstr "Enter a supported connection profile within 8 MiB."
+
+msgid "Connection changed during import. Save again."
+msgstr "Connection changed during import. Save again."
+
+msgid "Egress pools"
+msgstr "Saved exits"
+
+msgid "Add egress pool"
+msgstr "Add an exit"
+
+msgid "Pool name"
+msgstr "Exit name"
+
+msgid "Egress for %s"
+msgstr "Egress for %s"
+
+msgid "Try the route list proxy if the pool is unavailable"
+msgstr "Use the route proxy if this exit is unavailable"
+
+msgid "Unavailable pool: %s"
+msgstr "Unavailable pool: %s"
+
+msgid "Change the rules that use this pool before deleting it."
+msgstr "Choose a different exit in the rules that use this one before deleting it."
+
+
+msgid "Add cascade"
+msgstr "Add cascade"
+
+msgid "Add system VPN"
+msgstr "Add system VPN"
+
+msgid "Cascade name"
+msgstr "Cascade name"
+
+msgid "Cascades"
+msgstr "Cascades"
+
+msgid "Choose a connection"
+msgstr "Choose a connection"
+
+msgid "Choose a different entry and exit."
+msgstr "Choose a different entry and exit."
+
+msgid "Connection path"
+msgstr "Connection path"
+
+msgid "Enter a valid OpenWrt interface name."
+msgstr "Enter a valid OpenWrt interface name."
+
+msgid "Enter a usable VPN DNS IP address without a prefix or zone."
+msgstr "Enter a usable VPN DNS IP address without a prefix or zone."
+
+msgid "Enter up to three DNS addresses."
+msgstr "Enter up to three DNS addresses."
+
+msgid "Entry"
+msgstr "Entry"
+
+msgid "Exit"
+msgstr "Exit"
+
+msgid "Leave blank to use the XRoute proxy DNS through this VPN."
+msgstr "Leave blank to use the XRoute proxy DNS through this VPN."
+
+msgid "OpenWrt interface name"
+msgstr "OpenWrt interface name"
+
+msgid "Remove references to this VPN before deleting it."
+msgstr "Remove references to this VPN before deleting it."
+
+msgid "Remove references to this cascade before deleting it."
+msgstr "Remove references to this cascade before deleting it."
+
+msgid "Saved connection unavailable"
+msgstr "Saved connection unavailable"
+
+msgid "Server selection"
+msgstr "Server selection"
+
+msgid "System VPN interfaces"
+msgstr "System VPN interfaces"
+
+msgid "Use an existing OpenWrt VPN connection as an exit or as the entry of a cascade."
+msgstr "Use an existing OpenWrt VPN connection as an exit or as the entry of a cascade."
+
+msgid "Use the interface name shown under Network → Interfaces."
+msgstr "Use the interface name shown under Network → Interfaces."
+
+msgid "VPN DNS servers"
+msgstr "VPN DNS servers"
+
+msgid "VPN name"
+msgstr "VPN name"
+
+msgid "Apply your other OpenWrt changes before loading a subscription."
+msgstr "Apply your other OpenWrt changes before loading a subscription."
+
+msgid "Could not restore the previous subscription settings."
+msgstr "Could not restore the previous subscription settings."
+
+msgid "Enter a DNS address matching the selected protocol."
+msgstr "Enter a DNS address matching the selected protocol."
+
+msgid "Choose an available standalone exit."
+msgstr "Choose an available standalone exit."
+
+msgid "Could not apply DNS settings."
+msgstr "Could not apply DNS settings."
+
+msgid "Apply your other OpenWrt changes before applying DNS settings."
+msgstr "Apply your other OpenWrt changes before applying DNS settings."
+
+msgid "DNS settings applied."
+msgstr "DNS settings applied."
+
+msgid "DNS draft saved."
+msgstr "DNS draft saved."
+
+msgid "Not enough overlay space for package update"
+msgstr "Not enough overlay space for package update"
+
+msgid "Could not restore the previous DNS settings."
+msgstr "Could not restore the previous DNS settings."
+
+msgid "Choose services"
+msgstr "Choose services"
+
+msgid "Use an existing rule"
+msgstr "Use an existing rule"
+
+msgid "Find a service"
+msgstr "Find a service"
+
+msgid "No matching services"
+msgstr "No matching services"
+
+msgid "Add selected services"
+msgstr "Add selected services"
+
+msgid "Server"
+msgstr "Server"
+
+msgid "Servers"
+msgstr "Servers"
+
+msgid "Another server…"
+msgstr "Another server…"
+
+msgid "Choose a server"
+msgstr "Choose a server"
+
+msgid "Use this server"
+msgstr "Use this server"
+
+msgid "Up to %d separate exits can be saved."
+msgstr "Up to %d separate exits can be saved."
+
+msgid "Add a subscription or server"
+msgstr "Add a subscription or server"
+
+msgid "Add profile"
+msgstr "Add profile"
+
+msgid "All traffic through VPN except these rules"
+msgstr "All traffic through VPN except these rules"
+
+msgid "Apply your pending OpenWrt changes first."
+msgstr "Apply your pending OpenWrt changes first."
+
+msgid "Backup is ready to apply in OpenWrt."
+msgstr "Backup is ready to apply in OpenWrt."
+
+msgid "Choose an exit per rule"
+msgstr "Choose an exit per rule"
+
+msgid "Client IP address"
+msgstr "Client IP address"
+
+msgid "Configuration backup"
+msgstr "Configuration backup"
+
+msgid "Configure a routing profile"
+msgstr "Configure a routing profile"
+
+msgid "Could not create the backup."
+msgstr "Could not create the backup."
+
+msgid "Could not open the backup."
+msgstr "Could not open the backup."
+
+msgid "Could not restart XRoute."
+msgstr "Could not restart XRoute."
+
+msgid "DNS interception is active"
+msgstr "DNS interception is active"
+
+msgid "DNS settings"
+msgstr "DNS settings"
+
+msgid "Default profile"
+msgstr "Default profile"
+
+msgid "Destination domain or IP"
+msgstr "Destination domain or IP"
+
+msgid "Details"
+msgstr "Details"
+
+msgid "Device profiles"
+msgstr "Device profiles"
+
+msgid "Domains and IP addresses"
+msgstr "Domains and IP addresses"
+
+msgid "Download configuration"
+msgstr "Download configuration"
+
+msgid "Download journal"
+msgstr "Download journal"
+
+msgid "First setup"
+msgstr "First setup"
+
+msgid "Install OpenWrt package manually (.apk)"
+msgstr "Install OpenWrt package manually (.apk)"
+
+msgid "Node check failed"
+msgstr "Node check failed"
+
+msgid "Node check history reset"
+msgstr "Node check history reset"
+
+msgid "Node check suppressed"
+msgstr "Node check suppressed"
+
+msgid "Node recovered"
+msgstr "Node recovered"
+
+msgid "Node switched"
+msgstr "Node switched"
+
+msgid "Only selected traffic through VPN"
+msgstr "Only selected traffic through VPN"
+
+msgid "Optional"
+msgstr "Optional"
+
+msgid "Other devices"
+msgstr "Other devices"
+
+msgid "Profile configured"
+msgstr "Profile configured"
+
+msgid "Profile proxy"
+msgstr "Profile proxy"
+
+msgid "Replace the current XRoute settings with this backup?"
+msgstr "Replace the current XRoute settings with this backup?"
+
+msgid "Restart"
+msgstr "Restart"
+
+msgid "Restore configuration"
+msgstr "Restore configuration"
+
+msgid "Routing mode"
+msgstr "Routing mode"
+
+msgid "Select devices"
+msgstr "Select devices"
+
+msgid "Servers from subscriptions"
+msgstr "Servers from subscriptions"
+
+msgid "Set up default profile"
+msgstr "Set up default profile"
+
+msgid "Subscription added"
+msgstr "Subscription added"
+
+msgid "Test route"
+msgstr "Test route"
+
+msgid "Use the saved rule settings"
+msgstr "Use the saved rule settings"
+
+msgid "Use profile settings"
+msgstr "Use profile settings"
+
+msgid "Move rule"
+msgstr "Move rule"
+
+msgid "Move from"
+msgstr "Move from"
+
+msgid "An HTTPS list of domains and IP networks. XRoute updates it automatically."
+msgstr "An HTTPS list of domains and IP networks. XRoute updates it automatically."
+
+msgid "When the proxy is unavailable"
+msgstr "When the proxy is unavailable"
+
+msgid "Could not load this rule list. Its previous rules are intact."
+msgstr "Could not load this rule list. Its previous rules are intact."
+
+msgid "Enter an HTTPS rule-list URL."
+msgstr "Enter an HTTPS rule-list URL."
+
+msgid "Expires %s"
+msgstr "Expires %s"
+
+msgid "Link to a text list (optional)"
+msgstr "Link to a text list (optional)"
+
+msgid "Used %s"
+msgstr "Used %s"
+
+msgid "Used %s of %s · %s left"
+msgstr "Used %s of %s · %s left"
+
+msgid "Move down"
+msgstr "Move down"
+
+msgid "Move up"
+msgstr "Move up"
+
+msgid "Priority"
+msgstr "Priority"
+
+msgid "Could not test the route."
+msgstr "Could not test the route."
+
+msgid "No addresses"
+msgstr "No addresses"
+
+msgid "Managed DNS is unavailable."
+msgstr "Managed DNS is unavailable."
+
+msgid "Could not read a DNS response."
+msgstr "Could not read a DNS response."
+
+msgid "Client IP or MAC address"
+msgstr "Client IP or MAC address"
+
+msgid "Client MAC addresses"
+msgstr "Client MAC addresses"
+
+msgid "Enter a valid client MAC address."
+msgstr "Enter a valid client MAC address."
+
+msgid "Choose at least one device by MAC address, IP address or subnet."
+msgstr "Choose at least one device by MAC address, IP address or subnet."
+
+msgid "Router traffic"
+msgstr "Router traffic"
+
+msgid "OpenWrt package downloads"
+msgstr "OpenWrt package downloads"
+
+msgid "Choose another profile for OpenWrt packages before deleting this one."
+msgstr "Choose another profile for OpenWrt packages before deleting this one."
+
+msgid "Choose a country or server"
+msgstr "Choose a country or server"
+
+msgid "Profile proxy settings"
+msgstr "Profile proxy settings"
+
+msgid "Search"
+msgstr "Search"
+
+msgid "Use selection"
+msgstr "Use selection"
+
+msgid "Devices on the local network"
+msgstr "Devices on the local network"
+
+msgid "Leave both unchecked to match traffic from either source."
+msgstr "Leave both unchecked to match traffic from either source."
+
+msgid "Apps using XRoute SOCKS5"
+msgstr "Apps using XRoute SOCKS5"
+
+msgid "Paste a direct HTTPS link to a text file (use Raw on GitHub). Put one domain, IP address or subnet on each line."
+msgstr "Paste a direct HTTPS link to a text file (use Raw on GitHub). Put one domain, IP address or subnet on each line."
+
+msgid "Add device profile"
+msgstr "Add device profile"
+
+msgid "Unused exits"
+msgstr "Unused exits"
+
+msgid "Unused rules"
+msgstr "Unused rules"
+
+msgid "Choose a server or VPN connection first."
+msgstr "Choose a server or VPN connection first."
+
+msgid "Route settings"
+msgstr "Route settings"
+
+msgid "Proxy source"
+msgstr "Proxy source"
+
+msgid "Edit rule"
+msgstr "Edit rule"
+
+msgid "Default route"
+msgstr "Default route"
+
+msgid "Add rule for a device"
+msgstr "Add rule for a device"
+
+msgid "Device"
+msgstr "Device"
+
+msgid "Choose a device"
+msgstr "Choose a device"
+
+msgid "Enter an IP or MAC address"
+msgstr "Enter an IP or MAC address"
+
+msgid "Choose a device for this rule."
+msgstr "Choose a device for this rule."
+
+msgid "The device limit has been reached."
+msgstr "The device limit has been reached."
+
+msgid "New rule"
+msgstr "New rule"
+
+msgid "Apply to"
+msgstr "Apply to"
+
+msgid "Selected services"
+msgstr "Selected services"
+
+msgid "Choose WAN services"
+msgstr "Choose WAN services"
+
+msgid "Add custom route"
+msgstr "Add custom route"
+
+msgid "Proxy for selected services"
+msgstr "Proxy for selected services"
+
+msgid "Saved WAN rules"
+msgstr "Saved WAN rules"
+
+msgid "Same as card"
+msgstr "Same as card"
+
+msgid "Connection link"
+msgstr "Connection link"
+
+msgid "This address or subnet is already used by another device profile."
+msgstr "This address or subnet is already used by another device profile."
+
+msgid "Change the cascade servers before removing this source. %s"
+msgstr "Change the cascade servers before removing this source. %s"
+
+msgid "APK integrity check failed"
+msgstr "APK integrity check failed"
+
+msgid "Route settings are read-only until the migration finishes."
+msgstr "Route settings are read-only until the migration finishes."
+
+msgid "Reload this page and discard unsaved changes?"
+msgstr "Reload this page and discard unsaved changes?"
+
+msgid "Retry activation"
+msgstr "Retry activation"
+
+msgid "A setting changed in another tab. Your draft is still open. Saving it replaces the other value."
+msgstr "A setting changed in another tab. Your draft is still open. Saving it replaces the other value."
+
+msgid "Restore route draft"
+msgstr "Restore route draft"
+
+msgid "Keep saved changes"
+msgstr "Keep saved changes"
+
+msgid "Route settings changed in another tab. Your conflicting draft is available to restore."
+msgstr "Route settings changed in another tab. Your conflicting draft is available to restore."
+
+msgid "Close the editor and discard its unsaved changes?"
+msgstr "Close the editor and discard its unsaved changes?"
+
+msgid "Wait for the current operation to finish or close the dialog."
+msgstr "Wait for the current operation to finish or close the dialog."
+
+msgid "%s and %d more"
+msgstr "%s and %d more"
+
+msgid "APK version is not newer"
+msgstr "APK version is not newer"
+
+msgid "This APK is not xroute-openwrt"
+msgstr "This APK is not xroute-openwrt"
+
+msgid "APK architecture differs from installed package"
+msgstr "APK architecture differs from installed package"
+
+msgid "Not enough reclaimable overlay space for package update"
+msgstr "Not enough reclaimable overlay space for package update"
+
+msgid "Not enough RAM for compact update recovery snapshot"
+msgstr "Not enough RAM for compact update recovery snapshot"
+
+msgid "For Cloudflare WARP, upload a MASQUE JSON profile from usque or a WireGuard configuration from wgcf."
+msgstr "For Cloudflare WARP, upload a MASQUE JSON profile from usque or a WireGuard configuration from wgcf."
+
+msgid "Add connection"
+msgstr "Add connection"
+
+msgid "Amazon S3"
+msgstr "Amazon S3"
+
+msgid "Choose a supported XDRIVE storage provider."
+msgstr "Choose a supported XDRIVE storage provider."
+
+msgid "Cloudflare R2"
+msgstr "Cloudflare R2"
+
+msgid "Cloudflare declined this registration. You can import a WARP configuration you already have."
+msgstr "Cloudflare declined this registration. You can import a WARP configuration you already have."
+
+msgid "Cloudflare did not return a usable WARP configuration."
+msgstr "Cloudflare did not return a usable WARP configuration."
+
+msgid "Cloudflare is limiting new registrations. Try again later."
+msgstr "Cloudflare is limiting new registrations. Try again later."
+
+msgid "Connect Cloudflare WARP"
+msgstr "Connect Cloudflare WARP"
+
+msgid "Could not access subscription settings."
+msgstr "Could not access subscription settings."
+
+msgid "Could not import the XDRIVE connection. Check its settings and try again."
+msgstr "Could not import the XDRIVE connection. Check its settings and try again."
+
+msgid "Could not open the subscription editor."
+msgstr "Could not open the subscription editor."
+
+msgid "Could not reach the Cloudflare registration service."
+msgstr "Could not reach the Cloudflare registration service."
+
+msgid "Create connection"
+msgstr "Create connection"
+
+msgid "Enter a Google Drive folder ID or a link to the folder."
+msgstr "Enter a Google Drive folder ID or a link to the folder."
+
+msgid "Enter a valid S3 bucket name."
+msgstr "Enter a valid S3 bucket name."
+
+msgid "Enter a valid S3 session token."
+msgstr "Enter a valid S3 session token."
+
+msgid "Enter a valid S3 signing region."
+msgstr "Enter a valid S3 signing region."
+
+msgid "Enter an HTTPS server address without credentials, a query or a fragment."
+msgstr "Enter an HTTPS server address without credentials, a query or a fragment."
+
+msgid "Enter the Google OAuth client ID."
+msgstr "Enter the Google OAuth client ID."
+
+msgid "Enter the Google OAuth client secret."
+msgstr "Enter the Google OAuth client secret."
+
+msgid "Enter the Google OAuth refresh token."
+msgstr "Enter the Google OAuth refresh token."
+
+msgid "Enter the S3 access key ID."
+msgstr "Enter the S3 access key ID."
+
+msgid "Enter the S3 secret access key."
+msgstr "Enter the S3 secret access key."
+
+msgid "Enter the VLESS UUID configured on the XDRIVE server."
+msgstr "Enter the VLESS UUID configured on the XDRIVE server."
+
+msgid "Enter the VLESS client encryption value configured for this XDRIVE server."
+msgstr "Enter the VLESS client encryption value configured for this XDRIVE server."
+
+msgid "Enter the WebDAV application password."
+msgstr "Enter the WebDAV application password."
+
+msgid "Enter the WebDAV username."
+msgstr "Enter the WebDAV username."
+
+msgid "Enter the path to the XDRIVE folder or object prefix."
+msgstr "Enter the path to the XDRIVE folder or object prefix."
+
+msgid "Fill from rclone.conf"
+msgstr "Fill from rclone.conf"
+
+msgid "Folder or object prefix"
+msgstr "Folder or object prefix"
+
+msgid "Google Drive"
+msgstr "Google Drive"
+
+msgid "Google Drive folder ID or link"
+msgstr "Google Drive folder ID or link"
+
+msgid "Google OAuth client ID"
+msgstr "Google OAuth client ID"
+
+msgid "Google OAuth client secret"
+msgstr "Google OAuth client secret"
+
+msgid "Google OAuth refresh token"
+msgstr "Google OAuth refresh token"
+
+msgid "HTTPS endpoint"
+msgstr "HTTPS endpoint"
+
+msgid "I accept Cloudflare’s Terms of Service"
+msgstr "I accept Cloudflare’s Terms of Service"
+
+msgid "Import storage settings from rclone.conf"
+msgstr "Import storage settings from rclone.conf"
+
+msgid "MinIO"
+msgstr "MinIO"
+
+msgid "Nextcloud (WebDAV)"
+msgstr "Nextcloud (WebDAV)"
+
+msgid "Paste one unencrypted rclone.conf section for a supported storage provider."
+msgstr "Paste one unencrypted rclone.conf section for a supported storage provider."
+
+msgid "Registering with Cloudflare…"
+msgstr "Registering with Cloudflare…"
+
+msgid "Registration failed and Cloudflare did not confirm removal of the incomplete device."
+msgstr "Registration failed and Cloudflare did not confirm removal of the incomplete device."
+
+msgid "S3 access key ID"
+msgstr "S3 access key ID"
+
+msgid "S3 bucket"
+msgstr "S3 bucket"
+
+msgid "S3 secret access key"
+msgstr "S3 secret access key"
+
+msgid "S3 session token (optional)"
+msgstr "S3 session token (optional)"
+
+msgid "S3 signing region"
+msgstr "S3 signing region"
+
+msgid "S3-compatible storage"
+msgstr "S3-compatible storage"
+
+msgid "Set up XDRIVE"
+msgstr "Set up XDRIVE"
+
+msgid "Storage provider"
+msgstr "Storage provider"
+
+msgid "Storage settings filled."
+msgstr "Storage settings filled."
+
+msgid "The WARP connection was registered. Try adding it to your sources again."
+msgstr "The WARP connection was registered. Try adding it to your sources again."
+
+msgid "The rclone Google Drive section needs its own OAuth client ID, client secret and refresh token."
+msgstr "The rclone Google Drive section needs its own OAuth client ID, client secret and refresh token."
+
+msgid "The router could not save the WARP configuration."
+msgstr "The router could not save the WARP configuration."
+
+msgid "The subscription editing session expired. Reopen the editor before applying changes."
+msgstr "The subscription editing session expired. Reopen the editor before applying changes."
+
+msgid "This rclone section uses an authentication method that XDRIVE setup does not support."
+msgstr "This rclone section uses an authentication method that XDRIVE setup does not support."
+
+msgid "Use a DNS endpoint and a bucket without dots for virtual-hosted S3, or turn this option off."
+msgstr "Use a DNS endpoint and a bucket without dots for virtual-hosted S3, or turn this option off."
+
+msgid "Use connection"
+msgstr "Use connection"
+
+msgid "Use the UUID, client encryption value and existing storage folder configured for the XDRIVE server."
+msgstr "Use the UUID, client encryption value and existing storage folder configured for the XDRIVE server."
+
+msgid "Use virtual-hosted S3 addressing"
+msgstr "Use virtual-hosted S3 addressing"
+
+msgid "Could not confirm whether the settings were applied. Reopen XRoute and check them."
+msgstr "Could not confirm whether the settings were applied. Reopen XRoute and check them."
+
+msgid "VLESS UUID"
+msgstr "VLESS UUID"
+
+msgid "Apply or discard your pending XRoute changes first."
+msgstr "Apply or discard your pending XRoute changes first."
+
+msgid "Could not activate the restored XRoute settings."
+msgstr "Could not activate the restored XRoute settings."
+
+msgid "Could not restore the previous XRoute settings."
+msgstr "Could not restore the previous XRoute settings."
+
+msgid "Restoring XRoute settings…"
+msgstr "Restoring XRoute settings…"
+
+msgid "XRoute settings restored."
+msgstr "XRoute settings restored."
+
+msgid "Cascade entries must not form a loop."
+msgstr "Cascade entries must not form a loop."
+
+msgid "XDRIVE requires the VLESS client encryption value from the server. “none” is unsupported."
+msgstr "XDRIVE requires the VLESS client encryption value from the server. “none” is unsupported."
+
+msgid "Paste an unencrypted rclone.conf for a supported storage provider."
+msgstr "Paste an unencrypted rclone.conf for a supported storage provider."
+
+msgid "Choose a section from rclone.conf."
+msgstr "Choose a section from rclone.conf."
+
+msgid "Choose Yandex Disk (WebDAV) and enter an application password."
+msgstr "Choose Yandex Disk (WebDAV) and enter an application password."
+
+msgid "Enter a public IP address and port, for example 162.159.192.1:2408 or [2606:4700::1]:443."
+msgstr "Enter a public IP address and port, for example 162.159.192.1:2408 or [2606:4700::1]:443."
+
+msgid "Current XRoute connection"
+msgstr "Current XRoute connection"
+
+msgid "Registration connection"
+msgstr "Registration connection"
+
+msgid "Tunnel endpoint (IP and port, optional)"
+msgstr "Tunnel endpoint (IP and port, optional)"
+
+msgid "VLESS client encryption"
+msgstr "VLESS client encryption"
+
+msgid "WebDAV"
+msgstr "WebDAV"
+
+msgid "WebDAV application password"
+msgstr "WebDAV application password"
+
+msgid "WebDAV settings filled. Enter the original application password."
+msgstr "WebDAV settings filled. Enter the original application password."
+
+msgid "WebDAV username"
+msgstr "WebDAV username"
+
+msgid "Yandex Disk (WebDAV)"
+msgstr "Yandex Disk (WebDAV)"
+
+msgid "rclone.conf section"
+msgstr "rclone.conf section"
+
+msgid "Package installed, but configured DNS is unavailable (%s)."
+msgstr "Package installed, but configured DNS is unavailable (%s)."
+
+msgid "Package installed, but configured DNS is unavailable."
+msgstr "Package installed, but configured DNS is unavailable."
+
+msgid "OpenWrt VPN"
+msgstr "OpenWrt VPN"
+
+msgid "Connect through cloud storage"
+msgstr "Connect through cloud storage"
+
+msgid "Applying XRoute settings…"
+msgstr "Applying XRoute settings…"
+
+msgid "Choose another connection for OpenWrt package downloads before deleting this source."
+msgstr "Choose another connection for OpenWrt package downloads before deleting this source."
+
+msgid "Apply or discard the other OpenWrt changes before applying route settings."
+msgstr "Apply or discard the other OpenWrt changes before applying route settings."
+
+msgid "Applying route settings…"
+msgstr "Applying route settings…"
+
+msgid "Could not apply route settings. Previous settings restored. Your edits are still available."
+msgstr "Could not apply route settings. Previous settings restored. Your edits are still available."
+
+msgid "Could not confirm that the previous route settings were restored."
+msgstr "Could not confirm that the previous route settings were restored."
+
+msgid "Could not confirm the route settings. Reopen XRoute and check them."
+msgstr "Could not confirm the route settings. Reopen XRoute and check them."
+
+msgid "Could not save route settings."
+msgstr "Could not save route settings."
+
+msgid "No route settings to apply."
+msgstr "No route settings to apply."
+
+msgid "Route settings applied."
+msgstr "Route settings applied."
+
+msgid "Route settings saved. Routing is disabled."
+msgstr "Route settings saved. Routing is disabled."
+
+msgid "Could not access route settings."
+msgstr "Could not access route settings."
+
+msgid "Could not open the route editor."
+msgstr "Could not open the route editor."
+
+msgid "Route draft saved in this tab."
+msgstr "Route draft saved in this tab."
+
+msgid "Route settings changed in another tab. Review your draft and reset it before applying again."
+msgstr "Route settings changed in another tab. Review your draft and reset it before applying again."
+
+msgid "The route editing session expired. Reset the draft to reopen the editor."
+msgstr "The route editing session expired. Reset the draft to reopen the editor."
+
+msgid "This source is used by a route draft."
+msgstr "This source is used by a route draft."
+
+msgid "Automatically detected addresses"
+msgstr "Automatically detected addresses"
+
+msgid "Apply or reset the subscription draft before starting a connection wizard."
+msgstr "Apply or reset the subscription draft before starting a connection wizard."
+
+msgid "Connection settings changed in another tab. Reset the draft before applying new changes."
+msgstr "Connection settings changed in another tab. Reset the draft before applying new changes."
+
+msgid "OpenWrt is applying other settings. Wait and try again."
+msgstr "OpenWrt is applying other settings. Wait and try again."
+
+msgid "The router discarded the expired subscription draft. Review your changes before applying again."
+msgstr "The router discarded the expired subscription draft. Review your changes before applying again."
+
+msgid "The router discarded the expired route draft. Review your changes before applying again."
+msgstr "The router discarded the expired route draft. Review your changes before applying again."
+
+msgid "Check the tunnel transport, SNI and UDP ports. Enter two to eight distinct ports separated by commas."
+msgstr "Check the tunnel transport, SNI and UDP ports. Enter two to eight distinct ports separated by commas."
+
+msgid "MASQUE transport"
+msgstr "MASQUE transport"
+
+msgid "TLS server name (SNI, optional)"
+msgstr "TLS server name (SNI, optional)"
+
+msgid "Fragment TLS ClientHello"
+msgstr "Fragment TLS ClientHello"
+
+msgid "Send UDP noise before tunnel packets"
+msgstr "Send UDP noise before tunnel packets"
+
+msgid "UDP ports for new connections (optional)"
+msgstr "UDP ports for new connections (optional)"
+
+msgid "TLS fragmentation"
+msgstr "TLS fragmentation"
+
+msgid "UDP noise"
+msgstr "UDP noise"
+
+msgid "UDP ports: %s"
+msgstr "UDP ports: %s"
+
+msgid "A saved connection has similar MASQUE settings: %s"
+msgstr "A saved connection has similar MASQUE settings: %s"
+
+msgid "Create another connection"
+msgstr "Create another connection"
+
+msgid "Advanced tunnel options"
+msgstr "Advanced tunnel options"
+
+msgid "Chinese marketplaces"
+msgstr "Chinese marketplaces"
+
+msgid "Taobao, Tmall, JD and Pinduoduo."
+msgstr "Taobao, Tmall, JD and Pinduoduo."
+
+msgid "Service network database is unavailable or too large."
+msgstr "Service network database is unavailable or too large."
+
+msgid "Could not confirm the update check. Try again."
+msgstr "Could not confirm the update check. Try again."
+
+msgid "Choose configuration file"
+msgstr "Choose configuration file"
+
+msgid "Replace configuration"
+msgstr "Replace configuration"
+
+msgid "Cancel replacement"
+msgstr "Cancel replacement"
+
+msgid "Delete source"
+msgstr "Delete source"
+
+msgid "Delete source?"
+msgstr "Delete source?"
+
+msgid "The source “%s” will be removed when you apply settings."
+msgstr "The source “%s” will be removed when you apply settings."
+
+msgid "Refresh subscription"
+msgstr "Refresh subscription"
+
+msgid "Retry loading"
+msgstr "Retry loading"
+
+msgid "The source was saved, but other pending changes could not be moved. Reopen the editor and review the draft."
+msgstr "The source was saved, but other pending changes could not be moved. Reopen the editor and review the draft."
+
+msgid "Choose the proxy protocol: SOCKS5 or HTTP."
+msgstr "Choose the proxy protocol: SOCKS5 or HTTP."
+
+msgid "Entry nodes"
+msgstr "Entry nodes"
+
+msgid "Choose a non-WireGuard exit when using a subscription as the entry."
+msgstr "Choose a non-WireGuard exit when using a subscription as the entry."
+
+msgid "Leave empty to use all compatible standalone nodes."
+msgstr "Leave empty to use all compatible standalone nodes."
+
+msgid "Sign in again to continue editing in this tab."
+msgstr "Sign in again to continue editing in this tab."
+
+msgid "Could not sign in. Check the password and try again."
+msgstr "Could not sign in. Check the password and try again."
+
+msgid "Log in"
+msgstr "Log in"
+
+msgid "Password"
+msgstr "Password"
+
+msgid "Session expired"
+msgstr "Session expired"
+
+msgid "Username"
+msgstr "Username"
+
+msgid "DNS settings changed in another tab. Reopen this page to review your saved draft."
+msgstr "DNS settings changed in another tab. Reopen this page to review your saved draft."

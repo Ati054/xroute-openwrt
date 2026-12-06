@@ -715,7 +715,97 @@ func (tnet *Net) DialContext(ctx context.Context, network, address string) (net.
 	if len(addrs) == 0 && len(allAddr) != 0 {
 		return nil, &net.OpError{Op: "dial", Err: errNoSuitableAddress}
 	}
+	if matches[1] == "tcp" {
+		return dialWireGuardTCP(ctx, addrs, tnet.DialContextTCPAddrPort)
+	}
+	return dialWireGuardAddresses(ctx, addrs, func(_ context.Context, addr netip.AddrPort) (net.Conn, error) {
+		if matches[1] == "udp" {
+			return tnet.DialUDPAddrPort(netip.AddrPort{}, addr)
+		}
+		return nil, errors.New("not support")
+	})
+}
 
+type wireGuardAddressDial func(context.Context, netip.AddrPort) (net.Conn, error)
+
+// Run the two address families inside the same tunnel. A configured IPv6
+// address alone does not prove IPv6 reachability on the remote peer.
+func dialWireGuardTCP(ctx context.Context, addrs []netip.AddrPort, dial wireGuardAddressDial) (net.Conn, error) {
+	if len(addrs) < 2 {
+		return dialWireGuardAddresses(ctx, addrs, dial)
+	}
+	var primary, fallback []netip.AddrPort
+	preferIPv4 := addrs[0].Addr().Is4()
+	for _, addr := range addrs {
+		if addr.Addr().Is4() == preferIPv4 {
+			primary = append(primary, addr)
+		} else {
+			fallback = append(fallback, addr)
+		}
+	}
+	if len(fallback) == 0 {
+		return dialWireGuardAddresses(ctx, primary, dial)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		conn    net.Conn
+		err     error
+		primary bool
+	}
+	results := make(chan result)
+	start := func(addresses []netip.AddrPort, primary bool) {
+		go func() {
+			conn, err := dialWireGuardAddresses(ctx, addresses, dial)
+			select {
+			case results <- result{conn, err, primary}:
+			case <-ctx.Done():
+				if conn != nil {
+					conn.Close()
+				}
+			}
+		}()
+	}
+	const familyDelay = 250 * time.Millisecond
+	wait := familyDelay
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = min(wait, time.Until(deadline)/2)
+	}
+	timer := time.NewTimer(max(wait, 0))
+	defer timer.Stop()
+	start(primary, true)
+	started := false
+	var firstErr, fallbackErr error
+	startFallback := func() {
+		if !started {
+			started = true
+			start(fallback, false)
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, &net.OpError{Op: "dial", Err: ctx.Err()}
+		case <-timer.C:
+			startFallback()
+		case r := <-results:
+			if r.err == nil {
+				return r.conn, nil
+			}
+			if r.primary {
+				firstErr = r.err
+				startFallback()
+			} else {
+				fallbackErr = r.err
+			}
+			if firstErr != nil && fallbackErr != nil {
+				return nil, firstErr
+			}
+		}
+	}
+}
+
+func dialWireGuardAddresses(ctx context.Context, addrs []netip.AddrPort, dial wireGuardAddressDial) (net.Conn, error) {
 	var firstErr error
 	for i, addr := range addrs {
 		select {
@@ -730,7 +820,7 @@ func (tnet *Net) DialContext(ctx context.Context, network, address string) (net.
 		default:
 		}
 
-		dialCtx := ctx
+		dialCtx, cancel := ctx, func() {}
 		if deadline, hasDeadline := ctx.Deadline(); hasDeadline {
 			partialDeadline, err := partialDeadline(time.Now(), deadline, len(addrs)-i)
 			if err != nil {
@@ -740,22 +830,11 @@ func (tnet *Net) DialContext(ctx context.Context, network, address string) (net.
 				break
 			}
 			if partialDeadline.Before(deadline) {
-				var cancel context.CancelFunc
 				dialCtx, cancel = context.WithDeadline(ctx, partialDeadline)
-				defer cancel()
 			}
 		}
-
-		var c net.Conn
-		switch matches[1] {
-		case "tcp":
-			c, err = tnet.DialContextTCPAddrPort(dialCtx, addr)
-		case "udp":
-			c, err = tnet.DialUDPAddrPort(netip.AddrPort{}, addr)
-		case "ping":
-			err = errors.New("not support")
-			// c, err = tnet.DialPingAddr(netip.Addr{}, addr.Addr())
-		}
+		c, err := dial(dialCtx, addr)
+		cancel()
 		if err == nil {
 			return c, nil
 		}

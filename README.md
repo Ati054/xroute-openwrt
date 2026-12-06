@@ -28,13 +28,13 @@ You can use the interface in English, Russian, Simplified or Traditional Chinese
 - **System protocols:** local addresses, VPN routes, and direct IP exceptions take precedence over WAN restrictions. Multicast, broadcast, and related ICMP errors are preserved. WAN ping can be blocked; GRE/ESP are blocked outside exceptions. IPv6 direct mode does not restrict other protocols.
 - **DNS:** proxy and WAN resolvers, DoH/DoT, and device queries handled according to their route list and rules. DNS WAN fallback follows the rule’s proxy failure setting. An active external DNS service keeps OpenWrt DNS; handing over https-dns-proxy requires separate confirmation.
 - **Monitoring:** view the active node and backups, availability, latency, and the Delta comparison. Hover over Delta to see both measurement times: negative means faster and positive means slower. You can also check process memory, available RAM, and TCP/UDP session counts.
-- **Updates:** check GitHub and install with a button while preserving settings; manual APK upload is also available. Packages are verified against the project signing key. Compact updates keep the APK and backup in RAM.
+- **Updates:** check GitHub and install with a button while preserving settings. Manual APK upload is also available. Packages are verified against the project signing key.
 
 Update subscriptions, switch nodes, and change monitoring intervals without restarting the service. XRoute keeps history and the selected node when you apply settings, provided the node still matches the route list.
 
 Choose blocking or WAN access for each rule if its proxy fails. DNS follows the same rule while the service runs. Direct IP exceptions and VPN routes remain available. Turning XRoute off restores ordinary WAN access. A failed startup or an unplanned service exit preserves WAN permissions and explicitly configured strict blocking while XRoute attempts to restore the last working configuration.
 
-Keep the router powered during an update. If flash space is low, the installer keeps its package backup in RAM. A power interruption at that point may require reinstalling the APK. Your settings remain on the router. To recover, transfer the APK using the instructions below and run `apk --no-cache add /tmp/xroute.apk`.
+Keep the router powered during an update. The updater requires enough free flash for the verified package and any new dependencies. If space is insufficient, it keeps the installed version and stops before starting the APK transaction.
 
 ## Rule presets
 
@@ -51,11 +51,11 @@ Keep the router powered during an update. If flash space is low, the installer k
 
 ## Installation
 
-You need **OpenWrt 25.12 with APK, ARM64 or x86_64**. Check the package architecture in `/etc/apk/arch`.
+XRoute supports **OpenWrt 25.12 (APK)** and **OpenWrt 24.10 (IPK)** on ARM64 and x86_64. Check your package architecture in `/etc/apk/arch` on 25.12 or with `opkg print-architecture` on 24.10.
 
 At least 256 MB RAM is recommended. Available flash space depends on the firmware; the installer checks it before installation.
 
-| Architecture | APK |
+| Architecture | Build |
 |---|---|
 | `aarch64_generic` | ARM64 Generic build |
 | `aarch64_cortex-a53` | Cortex-A53 / Filogic build |
@@ -82,6 +82,19 @@ The installer detects the architecture, checks available space, downloads the la
 
 `-O` uses SCP with Dropbear. The installer checks the APK against the pinned project key before installation. OpenWrt repositories are still needed for missing dependencies.
 
+### OpenWrt 24.10
+
+Download the IPK for your architecture, `release-24.10.json`, `release-24.10.json.sig` and `install-24.10.sh` from the same [release](https://github.com/Ati054/xroute-openwrt/releases). Copy all four files to `/tmp` on the router. The example uses `xroute.ipk` as the local package filename.
+
+```sh
+opkg update
+opkg install openssl-util
+cd /tmp
+sh install-24.10.sh xroute.ipk release-24.10.json release-24.10.json.sig
+```
+
+The installer verifies the release signature and the IPK checksum. Subsequent updates are available under **Package update** in LuCI.
+
 ### Setup
 
 The service is disabled after the first installation. Open **Services → XRoute** in LuCI:
@@ -106,7 +119,7 @@ See [DNS diagnostics](docs/DNS-DIAGNOSTICS.en.md) for counters and commands to i
 
 ## Building
 
-Use the OpenWrt 25.12 SDK for your ARM64 or x86/64 target and Go 1.27.4. Place the repository in `SDK/package/resproxy` and run:
+Use the matching OpenWrt 24.10 or 25.12 SDK for your target and Go 1.27.4. Place the repository in `SDK/package/resproxy` and run:
 
 ```sh
 make -C SDK/package/resproxy TOPDIR=/absolute/path/to/SDK compile V=s
@@ -126,7 +139,7 @@ Yes. Add a subscription, create a service, domain, or IP rule with the proxy act
 
 **How does XRoute differ from Podkop and PassWall2?**
 
-[Podkop](https://github.com/itdoginfo/podkop/blob/main/README.md) uses sing-box. [PassWall2](https://github.com/Openwrt-Passwall/openwrt-passwall2/blob/main/README.md) supports several proxy cores and related packages. XRoute includes one Xray core and manages subscriptions, route lists, node selection, and DNS in its LuCI interface. This package targets OpenWrt 25.12 with APK on ARM64 and x86_64.
+[Podkop](https://github.com/itdoginfo/podkop/blob/main/README.md) uses sing-box. [PassWall2](https://github.com/Openwrt-Passwall/openwrt-passwall2/blob/main/README.md) supports several proxy cores and related packages. XRoute includes one Xray core and manages subscriptions, route lists, node selection, and DNS in its LuCI interface.
 
 ## Community
 

@@ -17,22 +17,26 @@ import (
 // Node contains only client-side connection data. Credentials must be stored
 // separately from the public catalog when this package is wired to OpenWrt.
 type Node struct {
-	Record            *RecordLocator    `json:"-"`
-	Identities        *IdentitySet      `json:"-"`
-	DefinitionDigest  string            `json:"-"`
-	RuntimeTagDigest  string            `json:"-"`
-	ID                string            `json:"id"`
-	SelectionIdentity string            `json:"selection_identity"`
-	ProviderID        string            `json:"provider_id"`
-	Label             string            `json:"label"`
-	Country           string            `json:"country,omitempty"`
-	City              string            `json:"city,omitempty"`
-	Protocol          string            `json:"protocol"`
-	Transport         string            `json:"transport,omitempty"`
-	Server            string            `json:"server"`
-	Port              int               `json:"port"`
-	Settings          map[string]any    `json:"settings,omitempty"`
-	Credentials       map[string]string `json:"-"`
+	Record                 *RecordLocator    `json:"-"`
+	Identities             *IdentitySet      `json:"-"`
+	DefinitionDigest       string            `json:"-"`
+	RuntimeTagDigest       string            `json:"-"`
+	HasTransit             bool              `json:"-"`
+	CascadeExitChecked     bool              `json:"cascade_exit_checked,omitempty"`
+	CascadeExitUnsupported bool              `json:"cascade_exit_unsupported,omitempty"`
+	ID                     string            `json:"id"`
+	SelectionIdentity      string            `json:"selection_identity"`
+	ProviderIdentity       string            `json:"provider_identity,omitempty"`
+	ProviderID             string            `json:"provider_id"`
+	Label                  string            `json:"label"`
+	Country                string            `json:"country,omitempty"`
+	City                   string            `json:"city,omitempty"`
+	Protocol               string            `json:"protocol"`
+	Transport              string            `json:"transport,omitempty"`
+	Server                 string            `json:"server"`
+	Port                   int               `json:"port"`
+	Settings               map[string]any    `json:"settings,omitempty"`
+	Credentials            map[string]string `json:"-"`
 }
 
 type Delta struct {
@@ -44,8 +48,8 @@ type Delta struct {
 
 var slugPattern = regexp.MustCompile(`[^a-z0-9]+`)
 
-// Reconcile applies exact, unique endpoint and unique logical matching within
-// one subscription. No fuzzy location matching is performed.
+// Reconcile matches declared source identities, exact definitions, unique
+// endpoints and unique logical matches within a subscription.
 func Reconcile(providerID string, previous, incoming []Node) ([]Node, Delta, error) {
 	if providerID == "" {
 		return nil, Delta{}, errors.New("provider ID is required")
@@ -56,6 +60,12 @@ func Reconcile(providerID string, previous, incoming []Node) ([]Node, Delta, err
 	for _, node := range append(append([]Node(nil), previous...), incoming...) {
 		if node.ProviderID != providerID || node.Protocol == "" || node.Server == "" || node.Port < 1 || node.Port > 65535 {
 			return nil, Delta{}, errors.New("invalid or foreign subscription node")
+		}
+		if node.ProviderIdentity != "" {
+			decoded, err := hex.DecodeString(node.ProviderIdentity)
+			if err != nil || len(decoded) != sha256.Size || node.ProviderIdentity != strings.ToLower(node.ProviderIdentity) {
+				return nil, Delta{}, errors.New("invalid provider node identity")
+			}
 		}
 		if node.Record != nil && node.Identities != nil && node.Label != node.Identities.Label {
 			if _, err := node.Materialize(context.Background()); err != nil {
@@ -79,29 +89,54 @@ func Reconcile(providerID string, previous, incoming []Node) ([]Node, Delta, err
 	oldExactIndex := indexKeys(previous, oldExactKey)
 	oldEndpointIndex := indexKeys(previous, endpointIdentity)
 	oldLogicalIndex := indexKeys(previous, logicalIdentity)
+	providerIdentity := func(node Node) string { return node.ProviderIdentity }
+	oldProviderIndex := indexKeys(previous, providerIdentity)
+	newProviderCounts := countKeys(incoming, providerIdentity)
+	reservedOld := make(map[int]bool)
+	providerMatches := make(map[int]int)
+	for i, node := range incoming {
+		identity := node.ProviderIdentity
+		if identity == "" || newProviderCounts[identity] != 1 {
+			continue
+		}
+		if oldIndex, exists := oldProviderIndex[identity]; exists && oldIndex >= 0 {
+			providerMatches[i] = oldIndex
+			reservedOld[oldIndex] = true
+		}
+	}
 	usedOld := make([]bool, len(previous))
 	usedIDs := make(map[string]bool, len(incoming))
 	result := make([]Node, 0, len(incoming))
 	delta := Delta{}
-	for _, candidate := range incoming {
+	for position, candidate := range incoming {
 		node := candidate
 		node.Settings = cloneSettings(candidate.Settings)
 		node.Credentials = cloneCredentials(candidate.Credentials)
-		oldIndex := -1
+		oldIndex, declaredMatch := providerMatches[position]
+		if !declaredMatch {
+			oldIndex = -1
+		}
+		findCandidate := func(key string, indexes map[string]int) int {
+			i := findIndexed(previous, usedOld, key, indexes, node)
+			if i < 0 || reservedOld[i] || (node.ProviderIdentity != "" && previous[i].ProviderIdentity != "") {
+				return -1
+			}
+			return i
+		}
 		stable := newExactKey(node)
-		if oldStable[stable] == 1 && newStable[stable] == 1 {
-			oldIndex = findIndexed(previous, usedOld, stable, oldExactIndex, node)
+		if oldIndex < 0 && oldStable[stable] == 1 && newStable[stable] == 1 {
+			oldIndex = findCandidate(stable, oldExactIndex)
 		}
 		if oldIndex < 0 {
 			endpoint := endpointIdentity(node)
 			if oldEndpoint[endpoint] == 1 && newEndpoint[endpoint] == 1 {
-				oldIndex = findIndexed(previous, usedOld, endpoint, oldEndpointIndex, node)
+				oldIndex = findCandidate(endpoint, oldEndpointIndex)
 			}
 		}
 		if oldIndex < 0 {
 			logical := logicalIdentity(node)
 			if oldLogical[logical] == 1 && newLogical[logical] == 1 {
-				oldIndex = findIndexed(previous, usedOld, logical, oldLogicalIndex, node)
+				oldIndex = findCandidate(logical, oldLogicalIndex)
 			}
 		}
 		if oldIndex >= 0 && previous[oldIndex].ID != "" && !usedIDs[previous[oldIndex].ID] {
@@ -114,12 +149,16 @@ func Reconcile(providerID string, previous, incoming []Node) ([]Node, Delta, err
 			}
 			if runtimeIdentity(old) != runtimeIdentity(node) {
 				delta.RuntimeChanged = append(delta.RuntimeChanged, node.ID)
-			} else if old.Label != node.Label || old.Country != node.Country || old.City != node.City {
+			} else if old.ProviderIdentity != node.ProviderIdentity || old.Label != node.Label || old.Country != node.Country || old.City != node.City {
 				delta.MetadataChanged = append(delta.MetadataChanged, node.ID)
 			}
 		} else {
-			node.ID = newNodeID(node, newBase[stableIdentity(node)] > 1)
-			node.SelectionIdentity = digest([]string{providerID, stable, strings.ToUpper(node.Country)})[:24]
+			if node.ProviderIdentity == "" {
+				node.ID = newNodeID(node, newBase[stableIdentity(node)] > 1)
+				node.SelectionIdentity = locationIdentity(providerID, stable, node.Country)
+			} else {
+				node.ID = "node-" + node.ProviderIdentity
+			}
 			base := node.ID
 			for suffix := 2; usedIDs[node.ID]; suffix++ {
 				node.ID = fmt.Sprintf("%s-%d", base, suffix)
@@ -135,6 +174,25 @@ func Reconcile(providerID string, previous, incoming []Node) ([]Node, Delta, err
 		}
 	}
 	return result, delta, nil
+}
+
+// InitialSelectionIdentities gives a connection importer the same location
+// identifiers as the flat catalog before either has reconciled with history.
+func InitialSelectionIdentities(providerID string, nodes []Node) []string {
+	counts := countKeys(nodes, stableIdentity)
+	ids := make([]string, len(nodes))
+	for i, node := range nodes {
+		stable := stableIdentity(node)
+		if counts[stable] > 1 {
+			stable += ":" + credentialIdentity(node)
+		}
+		ids[i] = locationIdentity(providerID, stable, node.Country)
+	}
+	return ids
+}
+
+func locationIdentity(providerID, stable, country string) string {
+	return digest([]string{providerID, stable, strings.ToUpper(country)})[:24]
 }
 
 // Index identities once: recomputing JSON and SHA-256 for every candidate

@@ -11,6 +11,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/xtls/xray-core/app/proxyman"
 	handler "github.com/xtls/xray-core/app/proxyman/command"
 	router "github.com/xtls/xray-core/app/router/command"
 	stats "github.com/xtls/xray-core/app/stats/command"
@@ -150,13 +151,42 @@ func (e *APIClient) Command(parent context.Context, _ string, args ...string) ([
 			tags = append(tags, map[string]string{"tag": out.Tag})
 		}
 		return json.Marshal(map[string]any{"outbounds": tags})
+	case "lsi":
+		result, err := handlers.ListInbounds(ctx, &handler.ListInboundsRequest{})
+		if err != nil {
+			return nil, err
+		}
+		inlets := make(map[string][]int, len(result.Inbounds))
+		for _, inlet := range result.Inbounds {
+			inlets[inlet.Tag] = nil
+			if receiver := inlet.ReceiverSettings; receiver != nil {
+				message, err := receiver.GetInstance()
+				if err != nil {
+					return nil, err
+				}
+				if config, ok := message.(*proxyman.ReceiverConfig); ok {
+					for _, ports := range config.GetPortList().GetRange() {
+						for port := ports.GetFrom(); port <= ports.GetTo() && port <= 65535; port++ {
+							inlets[inlet.Tag] = append(inlets[inlet.Tag], int(port))
+						}
+					}
+				}
+			}
+		}
+		return json.Marshal(inlets)
+	case "rmi":
+		if len(rest) != 1 {
+			return nil, errors.New("inbound tag required")
+		}
+		_, err := handlers.RemoveInbound(ctx, &handler.RemoveInboundRequest{Tag: rest[0]})
+		return nil, err
 	case "rmo":
 		if len(rest) != 1 {
 			return nil, errors.New("outbound tag required")
 		}
 		_, err := handlers.RemoveOutbound(ctx, &handler.RemoveOutboundRequest{Tag: rest[0]})
 		return nil, err
-	case "ado", "adrules":
+	case "adi", "ado", "adrules":
 		if len(rest) != 1 {
 			return nil, errors.New("one configuration file required")
 		}
@@ -177,6 +207,17 @@ func (e *APIClient) Command(parent context.Context, _ string, args ...string) ([
 			return nil, err
 		}
 		if err = ctx.Err(); err != nil {
+			return nil, err
+		}
+		if args[1] == "adi" {
+			if len(config.InboundConfigs) != 1 {
+				return nil, errors.New("one inbound required")
+			}
+			inlet, err := config.InboundConfigs[0].Build()
+			if err != nil {
+				return nil, err
+			}
+			_, err = handlers.AddInbound(ctx, &handler.AddInboundRequest{Inbound: inlet})
 			return nil, err
 		}
 		if args[1] == "ado" {

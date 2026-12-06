@@ -30,3 +30,19 @@ func TestControllerStartupDoesNotEnableUpstreamDebugLogging(t *testing.T) {
 		t.Fatalf("startup logging lost warnings or kept upstream debug spam: %s", body)
 	}
 }
+
+func TestInputImportSuppressesUpstreamValidationLogs(t *testing.T) {
+	if os.Getenv("RESPROXY_TEST_IMPORT_LOG_DRIVER") == "1" {
+		configureStartupLog([]string{"resproxyd", "input-import"})
+		clog.Record(&clog.GeneralMessage{Severity: clog.Severity_Warning, Content: "PRIVATE_UPSTREAM_WARNING"})
+		clog.Record(&clog.GeneralMessage{Severity: clog.Severity_Error, Content: "PRIVATE_UPSTREAM_ERROR"})
+		time.Sleep(200 * time.Millisecond)
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestInputImportSuppressesUpstreamValidationLogs$")
+	cmd.Env = append(os.Environ(), "RESPROXY_TEST_IMPORT_LOG_DRIVER=1")
+	body, err := cmd.CombinedOutput()
+	if err != nil || strings.Contains(string(body), "PRIVATE_UPSTREAM_") {
+		t.Fatalf("upstream validation logs escaped the upload command: %v", err)
+	}
+}

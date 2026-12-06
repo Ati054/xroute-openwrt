@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/Ati054/xroute-openwrt/internal/refresh"
+	"github.com/Ati054/xroute-openwrt/internal/xray"
 )
 
 const outboundDrainGrace = 30 * time.Minute
@@ -18,6 +21,7 @@ type retiredOutbound struct {
 	tag        string
 	addedAt    time.Time
 	retryAfter time.Time
+	intent     xray.RetirementIntent
 }
 
 type retirementQueue struct{ entries []retiredOutbound }
@@ -45,13 +49,27 @@ func (q *retirementQueue) Sweep(ctx context.Context, now time.Time, selector str
 	var failures []error
 	for index, budget := 0, 4; index < len(q.entries) && budget > 0; {
 		entry := &q.entries[index]
+		if entry.intent != nil {
+			select {
+			case <-entry.intent.CoreExited():
+				q.entries = append(q.entries[:index], q.entries[index+1:]...)
+				continue
+			default:
+			}
+		}
 		due := now.Sub(entry.addedAt) >= outboundDrainGrace || index < len(q.entries)-1
 		if !due || now.Before(entry.retryAfter) {
 			index++
 			continue
 		}
 		budget--
-		current, err := runtime.Current(ctx, selector)
+		var current string
+		var err error
+		if entry.intent != nil {
+			current, err = entry.intent.Current(ctx)
+		} else {
+			current, err = runtime.Current(ctx, selector)
+		}
 		if err != nil {
 			entry.retryAfter = now.Add(time.Minute)
 			failures = append(failures, err)
@@ -63,7 +81,12 @@ func (q *retirementQueue) Sweep(ctx context.Context, now time.Time, selector str
 			index++
 			continue
 		}
-		if err := runtime.Retire(ctx, selector, entry.tag); err != nil {
+		if entry.intent != nil {
+			err = entry.intent.Retire(ctx)
+		} else {
+			err = runtime.Retire(ctx, selector, entry.tag)
+		}
+		if err != nil {
 			entry.retryAfter = now.Add(time.Minute)
 			failures = append(failures, err)
 			index++
@@ -75,3 +98,36 @@ func (q *retirementQueue) Sweep(ctx context.Context, now time.Time, selector str
 }
 
 func (q *retirementQueue) HasCapacity() bool { return len(q.entries) < maxDrainingOutbounds }
+
+// Called only by the main queue owner, never the recovery goroutine. Keeping
+// the intent in Service until insertion is acknowledged avoids both lost
+// cleanup and callbacks under the publication coordinator's mutex.
+func (q *retirementQueue) Receive(service *refresh.Service, now time.Time) {
+	for {
+		intent := service.PeekRetirement()
+		if intent == nil {
+			return
+		}
+		select {
+		case <-intent.CoreExited():
+			if !service.AcknowledgeRetirement(intent.Key()) {
+				return
+			}
+			continue
+		default:
+		}
+		known := false
+		for _, entry := range q.entries {
+			known = known || entry.intent != nil && entry.intent.Key() == intent.Key()
+		}
+		if !known {
+			if !q.HasCapacity() {
+				return
+			}
+			q.entries = append(q.entries, retiredOutbound{tag: intent.Tag(), addedAt: now, intent: intent})
+		}
+		if !service.AcknowledgeRetirement(intent.Key()) {
+			return
+		}
+	}
+}

@@ -55,6 +55,7 @@ func getStatCounter(v *core.Instance, tag string) (stats.Counter, stats.Counter)
 
 // Handler implements outbound.Handler.
 type Handler struct {
+	lifetime        handlerLifetime
 	tag             string
 	senderSettings  *proxyman.SenderConfig
 	streamSettings  *internet.MemoryStreamConfig
@@ -176,6 +177,28 @@ func (h *Handler) Tag() string {
 
 // Dispatch implements proxy.Outbound.Dispatch.
 func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
+	release, live := h.Retain()
+	if !live {
+		common.Interrupt(link.Reader)
+		common.Interrupt(link.Writer)
+		return
+	}
+	h.DispatchWithCompletion(ctx, link, release)
+}
+
+func (h *Handler) DispatchWithCompletion(ctx context.Context, link *transport.Link, complete func()) {
+	ctx, complete = h.trackDispatch(ctx, complete)
+	owned := true
+	defer func() {
+		if owned {
+			complete()
+		}
+	}()
+	if ctx.Err() != nil {
+		common.Interrupt(link.Reader)
+		common.Interrupt(link.Writer)
+		return
+	}
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	content := session.ContentFromContext(ctx)
@@ -227,11 +250,19 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 			if !h.xudp.Enabled {
 				goto out
 			}
-			test(h.xudp.Dispatch(ctx, link))
+			err := h.xudp.DispatchWithCompletion(ctx, link, complete)
+			if err == nil {
+				owned = false
+			}
+			test(err)
 			return
 		}
 		if h.mux.Enabled {
-			test(h.mux.Dispatch(ctx, link))
+			err := h.mux.DispatchWithCompletion(ctx, link, complete)
+			if err == nil {
+				owned = false
+			}
+			test(err)
 			return
 		}
 	}
@@ -321,6 +352,13 @@ func (h *Handler) getStatCouterConnection(conn stat.Connection) stat.Connection 
 }
 
 // GetOutbound implements proxy.GetOutbound.
+func (h *Handler) UDPPayloadCeiling(dest net.Destination) int {
+	if path, ok := h.proxy.(interface{ UDPPayloadCeiling(net.Destination) int }); ok {
+		return path.UDPPayloadCeiling(dest)
+	}
+	return 0
+}
+
 func (h *Handler) GetOutbound() proxy.Outbound {
 	return h.proxy
 }
@@ -328,20 +366,6 @@ func (h *Handler) GetOutbound() proxy.Outbound {
 // Start implements common.Runnable.
 func (h *Handler) Start() error {
 	return nil
-}
-
-// Close implements common.Closable.
-func (h *Handler) Close() error {
-	h.Retire()
-	common.Close(h.mux)
-	common.Close(h.proxy)
-	return nil
-}
-
-// Retire releases cached transport clients after established streams finish.
-// HandlerService removal must not close those streams as Close may do.
-func (h *Handler) Retire() {
-	h.streamSettings.RetireDialers()
 }
 
 // SenderSettings implements outbound.Handler.

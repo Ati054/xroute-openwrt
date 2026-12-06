@@ -6,7 +6,8 @@
 // and explicit DOM nodes only, including strings produced by callbacks.
 function children(value) {
  if (typeof value === 'function') return function(node) { return children(value(node)); };
- if (value == null || dom.elem(value) || Array.isArray(value)) return value;
+ if (Array.isArray(value)) return value.filter(function(item) { return item != null; });
+ if (value == null || dom.elem(value)) return value;
  return [String(value)];
 }
 function create(tag, attributes, content) {

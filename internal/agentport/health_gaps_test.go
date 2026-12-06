@@ -165,6 +165,46 @@ func (runtime *reloadErrorTestRuntime) Reload() (healthPool, bool, error) {
 	return healthPool{}, false, errors.New("health pool unavailable")
 }
 
+func TestStartupRetriesHealthReloadBeforeFirstSelectorReadback(t *testing.T) {
+	startupDone := make(chan struct{})
+	now := time.Unix(1000, 0)
+	pool := healthFixture(false)
+	contract := pool.HealthPolicies["europe"]
+	contract.Candidates = []string{"de"}
+	contract.Groups = nil
+	pool.HealthPolicies["europe"] = contract
+	runtime := &fakeSelectorRuntime{
+		pool: pool, current: map[string]string{"europe": "block"},
+		probes: map[string]probeEvidence{"de": successfulEvidence(20)},
+	}
+	controller := &healthController{
+		opts:    Options{StateRoot: t.TempDir(), HealthInterval: time.Minute, StartupDone: startupDone},
+		runtime: &reloadErrorTestRuntime{runtime},
+	}
+	tickErr := controller.Tick(now)
+	if tickErr == nil || runtime.current["europe"] != "block" || len(runtime.selections) > 0 {
+		t.Fatal("failed cold reload should keep the selector fail-closed")
+	}
+	if got := controller.nextIntervalAfterTick(nil); got != time.Minute {
+		t.Fatalf("error-free tick should keep its normal cadence: %s", got)
+	}
+	retryAfter := controller.nextIntervalAfterTick(tickErr)
+	if retryAfter != failureRetryInterval {
+		t.Fatalf("cold retry after %s, want %s", retryAfter, failureRetryInterval)
+	}
+	controller.runtime = runtime
+	if err := controller.Tick(now.Add(retryAfter)); err != nil {
+		t.Fatal(err)
+	}
+	if item := controller.state["europe"]; item == nil || !item.RuntimeConfirmed || item.RuntimeSelected != "de" {
+		t.Fatalf("the next tick did not confirm the recovered proxy: %+v", item)
+	}
+	close(startupDone)
+	if got, normal := controller.nextIntervalAfterTick(tickErr), controller.nextInterval(); got != normal {
+		t.Fatalf("post-startup error changed the configured cadence: %s, want %s", got, normal)
+	}
+}
+
 func TestEmergencyContinuationDoesNotSpinOnReloadFailure(t *testing.T) {
 	for _, mode := range []string{"best", "priority"} {
 		t.Run(mode, func(t *testing.T) {

@@ -32,7 +32,8 @@ import (
 )
 
 type Handler struct {
-	p policy.Manager
+	p   policy.Manager
+	mtu int
 
 	canup *atomic.Bool
 	tnet  *Net
@@ -72,7 +73,7 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 		return nil, errors.New("empty peers")
 	}
 	for _, peer := range conf.Peers {
-		if peer.PublicKey == "" {
+		if peer == nil || peer.PublicKey == "" {
 			return nil, errors.New("peer without publickey")
 		}
 		if peer.Endpoint == "" {
@@ -100,8 +101,12 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 		dns = []string{"1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001"}
 	}
 	dnses := make([]netip.Addr, 0, len(dns))
-	for _, dns := range dns {
-		dnses = append(dnses, netip.MustParseAddr(dns))
+	for _, resolver := range dns {
+		address, err := netip.ParseAddr(resolver)
+		if err != nil {
+			return nil, errors.New("invalid WireGuard remote DNS address")
+		}
+		dnses = append(dnses, address)
 	}
 
 	kernelTunSupported, err := KernelTunSupported()
@@ -140,10 +145,26 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 	dev := device.NewDevice(blockup, bind, logger)
 	bind.ctx = context.Background()
 	bind.resolveFunc = MakeResolveLocal(d, streamSettings)
+	socket := streamSettings.SocketSettings
+	if len(conf.Peers) == 1 && streamSettings.FinalMask == nil && socket.GetDialerProxy() == "" &&
+		socket.GetAddressPortStrategy() == internet.AddressPortStrategy_None {
+		bind.resolveDirect = func(ctx context.Context, host string) ([]net.IP, error) {
+			ips, err := resolveWireGuardIPs(ctx, d, socket, host)
+			if err != nil {
+				return nil, err
+			}
+			return wireGuardSocketCandidates(ctx, ips), nil
+		}
+	}
 	bind.listenFunc = func(ctx context.Context) (net.PacketConn, error) {
 		dest, err := net.ParseDestination("udp:" + conf.Peers[0].Endpoint)
 		if err != nil {
 			return nil, err
+		}
+		// Open holds the bind lock. Pass the already chosen endpoint to the
+		// system dialer so socket setup does not resolve the same name again.
+		if len(bind.directCandidates) != 0 {
+			dest.Address = net.IPAddress(bind.directCandidates[0].Addr().AsSlice())
 		}
 		var pktConn net.PacketConn
 		if streamSettings.FinalMask != nil {
@@ -194,7 +215,8 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 	}
 
 	return &Handler{
-		p: p,
+		p:   p,
+		mtu: int(conf.Mtu),
 
 		canup: blockup.canup,
 		tnet:  tnet,
@@ -202,6 +224,11 @@ func NewClient(ctx context.Context, conf *DeviceConfig) (*Handler, error) {
 		dev:   dev,
 		ipc:   cfg.String(),
 	}, nil
+}
+
+// UDPPayloadCeiling reports the inner UDP limit of this WireGuard interface.
+func (h *Handler) UDPPayloadCeiling(dest net.Destination) int {
+	return net.UDPPayloadCeiling(h.mtu, dest.Address)
 }
 
 // Process implements proxy.Outbound.Process.
@@ -311,61 +338,105 @@ func (h *Handler) up(ctx context.Context) error {
 		return errors.New("closed")
 	}
 	h.bind.SetCtx(ctx)
-	if !h.canup.Load() {
-		h.canup.Store(true)
-	}
 	if len(h.ipc) > 0 {
 		if err := h.dev.IpcSet(h.ipc); err != nil {
 			return err
 		}
 		h.ipc = ""
 	}
+	h.canup.Store(true)
 	return h.dev.Up()
 }
 
 func MakeResolveLocal(d dns.Client, streamSettings *internet.MemoryStreamConfig) func(ctx context.Context, host string) (net.IP, error) {
 	return func(ctx context.Context, host string) (net.IP, error) {
-		if ip := net.ParseIP(host); ip != nil {
-			return ip, nil
-		}
-		ips, err := lookupIPContext(ctx, d, host)
+		ips, err := resolveWireGuardIPs(ctx, d, streamSettings.SocketSettings, host)
 		if err != nil {
 			return nil, err
 		}
-		got := ips
-		if streamSettings.SocketSettings != nil {
-			var got4, got6 []net.IP
-			for _, ip := range ips {
-				if ip.To4() != nil {
-					got4 = append(got4, ip)
-				} else {
-					got6 = append(got6, ip)
-				}
-			}
-			switch streamSettings.SocketSettings.DomainStrategy {
-			case internet.DomainStrategy_AS_IS, internet.DomainStrategy_USE_IP, internet.DomainStrategy_FORCE_IP:
-				got = ips
-			case internet.DomainStrategy_USE_IP4, internet.DomainStrategy_FORCE_IP4:
-				got = got4
-			case internet.DomainStrategy_USE_IP6, internet.DomainStrategy_FORCE_IP6:
-				got = got6
-			case internet.DomainStrategy_USE_IP46, internet.DomainStrategy_FORCE_IP46:
-				got = got4
-				if len(got) == 0 {
-					got = got6
-				}
-			case internet.DomainStrategy_USE_IP64, internet.DomainStrategy_FORCE_IP64:
-				got = got6
-				if len(got) == 0 {
-					got = got4
-				}
-			}
-			if len(got) == 0 {
-				return nil, dns.ErrEmptyResponse
+		return ips[dice.Roll(len(ips))], nil
+	}
+}
+
+func resolveWireGuardIPs(ctx context.Context, d dns.Client, socket *internet.SocketConfig, host string) ([]net.IP, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		return []net.IP{ip}, nil
+	}
+	ips, direct, err := internet.LookupDirectTransportIP(ctx, host, socket)
+	if !direct {
+		ips, err = lookupIPContext(ctx, d, host)
+	}
+	if err != nil {
+		return nil, err
+	}
+	got := ips
+	if socket != nil {
+		var got4, got6 []net.IP
+		for _, ip := range ips {
+			if ip.To4() != nil {
+				got4 = append(got4, ip)
+			} else {
+				got6 = append(got6, ip)
 			}
 		}
-		return got[dice.Roll(len(got))], nil
+		switch socket.DomainStrategy {
+		case internet.DomainStrategy_AS_IS, internet.DomainStrategy_USE_IP, internet.DomainStrategy_FORCE_IP:
+			got = ips
+		case internet.DomainStrategy_USE_IP4, internet.DomainStrategy_FORCE_IP4:
+			got = got4
+		case internet.DomainStrategy_USE_IP6, internet.DomainStrategy_FORCE_IP6:
+			got = got6
+		case internet.DomainStrategy_USE_IP46, internet.DomainStrategy_FORCE_IP46:
+			got = got4
+			if len(got) == 0 {
+				got = got6
+			}
+		case internet.DomainStrategy_USE_IP64, internet.DomainStrategy_FORCE_IP64:
+			got = got6
+			if len(got) == 0 {
+				got = got4
+			}
+		}
 	}
+	if len(got) == 0 {
+		return nil, dns.ErrEmptyResponse
+	}
+	return got, nil
+}
+
+func wireGuardSocketCandidates(ctx context.Context, ips []net.IP) []net.IP {
+	var v4, v6 []net.IP
+	for _, ip := range ips {
+		if ip.To4() != nil {
+			v4 = append(v4, ip)
+		} else if ip.To16() != nil {
+			v6 = append(v6, ip)
+		}
+	}
+	outbounds := session.OutboundsFromContext(ctx)
+	if len(outbounds) > 0 {
+		gateway := outbounds[len(outbounds)-1].Gateway
+		if gateway != nil && gateway.Family().IsIPv6() {
+			return v6
+		}
+		if gateway != nil && gateway.Family().IsIPv4() && gateway != net.AnyIP {
+			return v4
+		}
+	}
+	// With a wildcard bind, keep both families and try the first candidate of
+	// each early. A DNS answer cannot tell us which family can reach this peer.
+	ordered := make([]net.IP, 0, len(v4)+len(v6))
+	for len(v4) != 0 || len(v6) != 0 {
+		if len(v4) != 0 {
+			ordered = append(ordered, v4[0])
+			v4 = v4[1:]
+		}
+		if len(v6) != 0 {
+			ordered = append(ordered, v6[0])
+			v6 = v6[1:]
+		}
+	}
+	return ordered
 }
 
 func lookupIPContext(ctx context.Context, d dns.Client, host string) ([]net.IP, error) {

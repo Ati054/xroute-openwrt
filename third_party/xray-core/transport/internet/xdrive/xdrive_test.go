@@ -69,12 +69,10 @@ func pairWith(t *testing.T, streamSettings *internet.MemoryStreamConfig) (client
 	}
 
 	return client, server, func() {
-		if config, err := streamConfig(streamSettings); err == nil {
-			box := spareBoxFor(config)
-			box.stop.Store(true)
-			for box.busy.Load() {
-				time.Sleep(10 * time.Millisecond)
-			}
+		box := spareBoxFor(streamSettings)
+		box.stop.Store(true)
+		for box.busy.Load() {
+			time.Sleep(10 * time.Millisecond)
 		}
 		client.Close()
 		server.Close()
@@ -818,7 +816,7 @@ func TestSessionKnowsHTTP1Hosts(t *testing.T) {
 	store.server = server.Server
 	settings := templateSettings(store, map[string]interface{}{"type": "none"}, nil)
 	settings.SecuritySettings = server.settings(&tls.Config{}).SecuritySettings
-	template, err := newTemplateStorage(settings, settings.ProtocolSettings.(*Config))
+	template, err := newTemplateStorage(context.Background(), settings, settings.ProtocolSettings.(*Config))
 	if err != nil {
 		t.Fatalf("newTemplateStorage: %v", err)
 	}
@@ -830,7 +828,7 @@ func TestSessionKnowsHTTP1Hosts(t *testing.T) {
 	driveFilesURL = server.URL + "/files"
 	settings = driveSettings()
 	settings.SecuritySettings = server.settings(&tls.Config{}).SecuritySettings
-	google, err := newDriveStorage(settings, settings.ProtocolSettings.(*Config))
+	google, err := newDriveStorage(context.Background(), settings, settings.ProtocolSettings.(*Config))
 	if err != nil {
 		t.Fatalf("newDriveStorage: %v", err)
 	}
@@ -854,7 +852,7 @@ func TestXmuxRequestLimit(t *testing.T) {
 	settings := templateSettings(store, map[string]interface{}{"type": "none"}, nil)
 	settings.SecuritySettings = server.settings(&tls.Config{}).SecuritySettings
 	settings.ProtocolSettings.(*Config).Xmux = &splithttp.XmuxConfig{HMaxRequestTimes: &splithttp.RangeConfig{From: 3, To: 3}}
-	storage, err := newTemplateStorage(settings, settings.ProtocolSettings.(*Config))
+	storage, err := newTemplateStorage(context.Background(), settings, settings.ProtocolSettings.(*Config))
 	if err != nil {
 		t.Fatalf("newTemplateStorage: %v", err)
 	}
@@ -953,7 +951,7 @@ func TestSessionTokenConnection(t *testing.T) {
 		"header":   map[string]interface{}{"Authorization": "Bearer {token}"},
 	}, nil)
 	settings.SecuritySettings = server.settings(&tls.Config{}).SecuritySettings
-	template, err := newTemplateStorage(settings, settings.ProtocolSettings.(*Config))
+	template, err := newTemplateStorage(context.Background(), settings, settings.ProtocolSettings.(*Config))
 	if err != nil {
 		t.Fatalf("newTemplateStorage: %v", err)
 	}
@@ -965,7 +963,7 @@ func TestSessionTokenConnection(t *testing.T) {
 	driveFilesURL = server.URL + "/files"
 	settings = driveSettings()
 	settings.SecuritySettings = server.settings(&tls.Config{}).SecuritySettings
-	google, err := newDriveStorage(settings, settings.ProtocolSettings.(*Config))
+	google, err := newDriveStorage(context.Background(), settings, settings.ProtocolSettings.(*Config))
 	if err != nil {
 		t.Fatalf("newDriveStorage: %v", err)
 	}

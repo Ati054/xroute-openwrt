@@ -2,12 +2,14 @@ package inbound
 
 import (
 	"context"
+	"strings"
 
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/mux"
 	"github.com/xtls/xray-core/common/net"
+	dnsproto "github.com/xtls/xray-core/common/protocol/dns"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
@@ -93,8 +95,8 @@ func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *
 	uplinkCounter, downlinkCounter := getStatCounter(core.MustFromContext(ctx), tag)
 
 	var activeTCP, activeUDP stats.Counter
-	switch tag {
-	case "resproxy-transparent", "resproxy-transparent6", "resproxy-dns-transparent", "resproxy-dns-transparent6", "resproxy-socks", "resproxy-http":
+	if tag == "resproxy-transparent" || tag == "resproxy-transparent6" || tag == "resproxy-socks" ||
+		tag == "resproxy-http" || strings.HasPrefix(tag, "resproxy-transparent-scope-") || dnsproto.IsManagedInbound(tag) {
 		if manager, ok := core.MustFromContext(ctx).GetFeature(stats.ManagerType()).(stats.Manager); ok {
 			activeTCP, _ = manager.GetOrRegisterCounter("sb-gateway>>>active>>>tcp")
 			activeUDP, _ = manager.GetOrRegisterCounter("sb-gateway>>>active>>>udp")

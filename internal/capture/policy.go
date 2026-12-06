@@ -17,6 +17,14 @@ type Policy struct {
 	DirectIPs       []string
 	ClientCIDRs     []string // Empty means an explicit all-device route list.
 	Automatic       Inventory
+	SourceScopes    []SourceScope  `json:",omitempty"`
+	OnlyScoped      bool           `json:",omitempty"`
+	RetiredPorts    []ProfilePorts `json:",omitempty"` // Protect sockets retained until the next structural startup.
+}
+
+type ProfilePorts struct {
+	TrafficPort int
+	DNSPort     int
 }
 
 func New(mode string, values []string) (Policy, error) {
@@ -104,6 +112,32 @@ func render(iface string, port, dnsPort int, policy Policy, emergency []Emergenc
 	if err != nil {
 		return "", fmt.Errorf("invalid client scope: %w", err)
 	}
+	if len(policy.SourceScopes)+len(policy.RetiredPorts) > 8 || policy.OnlyScoped && len(policy.SourceScopes) == 0 {
+		return "", errors.New("invalid capture source scopes")
+	}
+	scopes := make([]SourceScope, 0, len(policy.SourceScopes))
+	usedPorts := map[int]bool{port: true, dnsPort: true, policy.DNSListenerPort: true}
+	for _, scope := range policy.SourceScopes {
+		scope, err := normalizeScope(scope, normalized.IPv6Mode)
+		if err != nil || len(scope.SourceCIDRs)+len(scope.SourceMACs) == 0 {
+			return "", errors.New("invalid capture source scope")
+		}
+		for _, value := range []int{scope.TrafficPort, scope.DNSPort} {
+			if value < 1024 || value > 65535 || usedPorts[value] {
+				return "", errors.New("invalid or overlapping capture scope ports")
+			}
+			usedPorts[value] = true
+		}
+		scopes = append(scopes, scope)
+	}
+	for _, retired := range policy.RetiredPorts {
+		for _, value := range []int{retired.TrafficPort, retired.DNSPort} {
+			if value < 1024 || value > 65535 || usedPorts[value] {
+				return "", errors.New("invalid or overlapping retired capture ports")
+			}
+			usedPorts[value] = true
+		}
+	}
 	tunnelNames := []string{}
 	for _, name := range policy.Automatic.Interfaces {
 		if !interfaceName.MatchString(name) {
@@ -120,12 +154,26 @@ func render(iface string, port, dnsPort int, policy Policy, emergency []Emergenc
 		}
 	}
 	var b strings.Builder
+	if len(scopes) != 0 {
+		fmt.Fprint(&b, "# resproxy-profile-dns")
+		if listener := max(dnsPort, policy.DNSListenerPort); listener != 0 {
+			fmt.Fprintf(&b, " %d", listener)
+		}
+		for _, scope := range scopes {
+			fmt.Fprintf(&b, " %d", scope.DNSPort)
+		}
+		b.WriteByte('\n')
+	}
 	for _, v6 := range []bool{false, true} {
 		family, table, addr := "ip", "resproxy", "ip"
 		if v6 {
 			family, table, addr = "ip6", "resproxy6", "ip6"
 		}
 		sourceGuard := func() {
+			if policy.OnlyScoped {
+				fmt.Fprintf(&b, "\t\tiifname %q jump client_scope\n", iface)
+				return
+			}
 			if len(clients.DirectIPs) == 0 {
 				return
 			}
@@ -143,6 +191,15 @@ func render(iface string, port, dnsPort int, policy Policy, emergency []Emergenc
 		}
 		// The fw4 include must replace existing private tables on every reload.
 		fmt.Fprintf(&b, "add table %s %s\ndelete table %s %s\ntable %s %s {\n", family, table, family, table, family, table)
+		if policy.OnlyScoped {
+			b.WriteString("\tchain client_scope {\n")
+			for _, scope := range scopes {
+				for _, match := range scope.matches(iface, addr) {
+					fmt.Fprintf(&b, "%s return\n", match)
+				}
+			}
+			b.WriteString("\t\taccept\n\t}\n")
+		}
 		custom := []string{}
 		for _, value := range normalized.DirectIPs {
 			if strings.Contains(value, ":") == v6 {
@@ -171,6 +228,11 @@ func render(iface string, port, dnsPort int, policy Policy, emergency []Emergenc
 			// The router's DNS listener remains managed even when a private range
 			// is direct. Otherwise the default private ranges disable LAN DNS.
 			if dnsPort != 0 {
+				for _, scope := range scopes {
+					for _, match := range scope.matches(iface, addr) {
+						fmt.Fprintf(&b, "%s fib daddr type local meta l4proto { tcp, udp } th dport 53 redirect to :%d\n", match, scope.DNSPort)
+					}
+				}
 				for _, proto := range []string{"udp", "tcp"} {
 					fmt.Fprintf(&b, "\t\tiifname %q fib daddr type local %s dport 53 redirect to :%d\n", iface, proto, dnsPort)
 				}
@@ -180,6 +242,11 @@ func render(iface string, port, dnsPort int, policy Policy, emergency []Emergenc
 				fmt.Fprintf(&b, "\t\tiifname %q %s daddr { %s } return\n", iface, addr, strings.Join(custom, ", "))
 			}
 			if dnsPort != 0 && !normalized.ProtocolDNS {
+				for _, scope := range scopes {
+					for _, match := range scope.matches(iface, addr) {
+						fmt.Fprintf(&b, "%s meta l4proto { tcp, udp } th dport 53 redirect to :%d\n", match, scope.DNSPort)
+					}
+				}
 				for _, proto := range []string{"udp", "tcp"} {
 					fmt.Fprintf(&b, "\t\tiifname %q %s dport 53 redirect to :%d\n", iface, proto, dnsPort)
 				}
@@ -236,6 +303,12 @@ func render(iface string, port, dnsPort int, policy Policy, emergency []Emergenc
 						if v6 {
 							target = "[::2]"
 						}
+						for _, scope := range scopes {
+							for _, match := range scope.matches(iface, addr) {
+								fmt.Fprintf(&b, "%s meta l4proto { tcp, udp } th dport 53 tproxy to %s:%d meta mark set 0x5253 accept\n", match, target, scope.TrafficPort)
+								fmt.Fprintf(&b, "%s meta l4proto { tcp, udp } th dport 53 drop\n", match)
+							}
+						}
 						fmt.Fprintf(&b, "\t\tiifname %q meta l4proto { tcp, udp } th dport 53 tproxy to %s:%d meta mark set 0x5253 accept\n", iface, target, port)
 					} else {
 						for _, proto := range []string{"udp", "tcp"} {
@@ -246,6 +319,13 @@ func render(iface string, port, dnsPort int, policy Policy, emergency []Emergenc
 				target := "127.0.0.1"
 				if v6 {
 					target = "[::1]"
+				}
+				for _, scope := range scopes {
+					for _, match := range scope.matches(iface, addr) {
+						fmt.Fprintf(&b, "%s meta l4proto { tcp, udp } tproxy to %s:%d meta mark set 0x5253 accept\n", match, target, scope.TrafficPort)
+						// A missing dedicated socket cannot send this device to the default profile.
+						fmt.Fprintf(&b, "%s meta l4proto { tcp, udp } drop\n", match)
+					}
 				}
 				fmt.Fprintf(&b, "\t\tiifname %q meta l4proto { tcp, udp } tproxy to %s:%d meta mark set 0x5253 accept\n", iface, target, port)
 				fmt.Fprintf(&b, "\t\tiifname %q meta l4proto { tcp, udp } drop\n", iface)
@@ -268,6 +348,16 @@ func render(iface string, port, dnsPort int, policy Policy, emergency []Emergenc
 		}
 		b.WriteString("\tchain input {\n\t\ttype filter hook input priority filter - 1; policy accept;\n")
 		fmt.Fprintf(&b, "\t\tmeta mark != 0x5253 meta l4proto { tcp, udp } th dport %d counter drop\n", port)
+		for _, retired := range policy.RetiredPorts {
+			fmt.Fprintf(&b, "\t\tmeta mark != 0x5253 meta l4proto { tcp, udp } th dport %d counter drop\n", retired.TrafficPort)
+			fmt.Fprintf(&b, "\t\tmeta l4proto { tcp, udp } th dport %d counter drop\n", retired.DNSPort)
+		}
+		var dnsPorts []string
+		for _, scope := range scopes {
+			fmt.Fprintf(&b, "\t\tmeta mark != 0x5253 meta l4proto { tcp, udp } th dport %d counter drop\n", scope.TrafficPort)
+			fmt.Fprintf(&b, "\t\tiifname != { \"lo\", %q } meta l4proto { tcp, udp } th dport %d counter drop\n", iface, scope.DNSPort)
+			dnsPorts = append(dnsPorts, fmt.Sprint(scope.DNSPort))
+		}
 		listenerPort := dnsPort
 		if policy.DNSListenerPort != 0 {
 			listenerPort = policy.DNSListenerPort
@@ -276,6 +366,23 @@ func render(iface string, port, dnsPort int, policy Policy, emergency []Emergenc
 			// Enforce ingress independently of fw4 zone defaults and conntrack accepts.
 			// Router dnsmasq uses loopback; redirected client queries retain LAN ingress.
 			fmt.Fprintf(&b, "\t\tiifname != { \"lo\", %q } meta l4proto { tcp, udp } th dport %d counter drop\n", iface, listenerPort)
+		}
+		if len(scopes) != 0 {
+			// A retained REDIRECT binding must never apply a different profile.
+			scopedPorts := strings.Join(dnsPorts, ", ")
+			if dnsPort != 0 {
+				dnsPorts = append(dnsPorts, fmt.Sprint(dnsPort))
+				allPorts := strings.Join(dnsPorts, ", ")
+				for _, scope := range scopes {
+					for _, match := range scope.matches(iface, addr) {
+						fmt.Fprintf(&b, "%s meta l4proto { tcp, udp } th dport %d ct status dnat accept\n", match, scope.DNSPort)
+					}
+					for _, match := range scope.matches(iface, addr) {
+						fmt.Fprintf(&b, "%s meta l4proto { tcp, udp } th dport { %s } counter drop\n", match, allPorts)
+					}
+				}
+			}
+			fmt.Fprintf(&b, "\t\tiifname %q meta l4proto { tcp, udp } th dport { %s } counter drop\n", iface, scopedPorts)
 		}
 		b.WriteString("\t}\n}\n")
 	}

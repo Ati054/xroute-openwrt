@@ -25,7 +25,9 @@ func InformationalChangesOnly(previous, next []Node) bool {
 	changed := false
 	for _, n := range next {
 		before, ok := old[n.ID]
-		if !ok || before.SelectionIdentity != n.SelectionIdentity || runtimeIdentity(before) != runtimeIdentity(n) || before.Country != n.Country || (before.City != n.City && (before.City != before.Label || n.City != n.Label)) {
+		if !ok || before.SelectionIdentity != n.SelectionIdentity || before.ProviderIdentity != n.ProviderIdentity ||
+			before.CascadeExitChecked != n.CascadeExitChecked || before.CascadeExitUnsupported != n.CascadeExitUnsupported ||
+			runtimeIdentity(before) != runtimeIdentity(n) || before.Country != n.Country || (before.City != n.City && (before.City != before.Label || n.City != n.Label)) {
 			return false
 		}
 		delete(old, n.ID)

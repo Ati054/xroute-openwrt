@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os/exec"
 	"slices"
@@ -15,15 +16,35 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/Ati054/xroute-openwrt/internal/capture"
 )
 
 const WANResolverURL = "wan://auto"
 
 var errWANDNSUnavailable = errors.New("WAN connection has no usable DNS server")
+var errWANDNSPending = errors.New("active WAN has not supplied a usable DNS server")
+
+type wanDNSUnavailableReason uint8
+
+type wanRouteFamilies uint8
+
+const (
+	wanRouteIPv4 wanRouteFamilies = 1 << iota
+	wanRouteIPv6
+)
+
+const (
+	wanDNSStatusUnavailable wanDNSUnavailableReason = iota
+	wanDNSNoUplink
+	wanDNSAwaitingServers
+	wanDNSUnavailableReasonCount
+)
 
 type wanDNSSnapshot struct {
 	servers      []Endpoint
 	key          string
+	unavailable  wanDNSUnavailableReason
 	preferred    atomic.Uint32
 	tcpPreferred []dnsTransportPreference
 }
@@ -36,7 +57,15 @@ type wanDNSState struct {
 // Only netifd's active physical uplinks with a default route supply ISP DNS.
 // Router-local DNS, VPN interfaces and /etc/resolv.conf are never fallback
 // sources: they may already lead back to this listener or a different route.
-func parseWANDNS(body []byte, local map[netip.Addr]bool) ([]Endpoint, error) {
+func parseWANDNS(body []byte, local map[netip.Addr]bool, vpnKinds map[string]string) ([]Endpoint, error) {
+	return parseWANDNSWithFallback(body, local, vpnKinds, Endpoint{})
+}
+
+func parseWANDNSWithFallback(body []byte, local map[netip.Addr]bool, vpnKinds map[string]string, fallback Endpoint) ([]Endpoint, error) {
+	return parseWANUplinks(body, local, vpnKinds, fallback, nil)
+}
+
+func parseWANUplinks(body []byte, local map[netip.Addr]bool, vpnKinds map[string]string, fallback Endpoint, families *wanRouteFamilies) ([]Endpoint, error) {
 	type route struct {
 		Target  string `json:"target"`
 		Mask    int    `json:"mask"`
@@ -65,16 +94,17 @@ func parseWANDNS(body []byte, local map[netip.Addr]bool) ([]Endpoint, error) {
 	var dump struct {
 		Interfaces []iface `json:"interface"`
 	}
-	if len(body) > 256*1024 || json.Unmarshal(body, &dump) != nil {
+	if len(body) > 256*1024 || json.Unmarshal(body, &dump) != nil || dump.Interfaces == nil {
 		return nil, errors.New("invalid WAN network status")
 	}
 	type candidate struct {
 		info   iface
 		metric int
 	}
+	var available wanRouteFamilies
 	var candidates []candidate
 	for _, item := range dump.Interfaces {
-		if !item.Up || item.Device == "" {
+		if !item.Up || item.Device == "" || vpnKinds[item.Device] != "" {
 			continue
 		}
 		switch item.Proto {
@@ -82,18 +112,20 @@ func parseWANDNS(body []byte, local map[netip.Addr]bool) ([]Endpoint, error) {
 		default:
 			continue
 		}
-		virtual := false
-		for _, prefix := range []string{"wg", "tun", "tap", "tailscale", "zt"} {
-			if strings.HasPrefix(item.Device, prefix) {
-				virtual = true
-			}
-		}
-		if virtual {
-			continue
-		}
 		best := -1
 		for _, r := range item.Routes {
-			if r.Mask == 0 && (r.Target == "0.0.0.0" || r.Target == "::") && (r.Table == 0 || r.Table == 254) && (best < 0 || r.Metric < best) {
+			if r.Mask != 0 || r.Table != 0 && r.Table != 254 {
+				continue
+			}
+			switch r.Target {
+			case "0.0.0.0":
+				available |= wanRouteIPv4
+			case "::":
+				available |= wanRouteIPv6
+			default:
+				continue
+			}
+			if best < 0 || r.Metric < best {
 				best = r.Metric
 			}
 		}
@@ -101,9 +133,18 @@ func parseWANDNS(body []byte, local map[netip.Addr]bool) ([]Endpoint, error) {
 			candidates = append(candidates, candidate{item, best})
 		}
 	}
+	if families != nil {
+		*families = available
+	}
 	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].metric < candidates[j].metric })
 	seen := map[string]bool{}
 	var result []Endpoint
+	var alternatives []Endpoint
+	fallbackIP, fallbackErr := netip.ParseAddr(fallback.ServerName)
+	fallbackIP = fallbackIP.Unmap()
+	wanUsable := func(ip netip.Addr) bool {
+		return ip.IsValid() && !ip.IsUnspecified() && !ip.IsLoopback() && !ip.IsMulticast() && !local[ip.WithZone("")]
+	}
 	for _, c := range candidates {
 		// Keep lease timers out of the identity. The same resolver address on
 		// another WAN, a new source address or gateway must invalidate cache.
@@ -113,6 +154,19 @@ func parseWANDNS(body []byte, local map[netip.Addr]bool) ([]Endpoint, error) {
 			Routes       []route
 		}{c.info.Name, c.info.Device, c.info.IPv4, c.info.IPv6, c.info.Routes})
 		identity := string(identityBody)
+		if fallbackErr == nil && wanUsable(fallbackIP) && !fallbackIP.IsLinkLocalUnicast() {
+			defaultTarget := "0.0.0.0"
+			if fallbackIP.Is6() {
+				defaultTarget = "::"
+			}
+			if slices.ContainsFunc(c.info.Routes, func(r route) bool {
+				return r.Target == defaultTarget && r.Mask == 0 && (r.Table == 0 || r.Table == 254)
+			}) {
+				candidate := fallback
+				candidate.Interface, candidate.WANIdentity = c.info.Device, identity+"\x00"+fallback.URL
+				alternatives = append(alternatives, candidate)
+			}
+		}
 		// peerdns=0 excludes DHCP DNS from the router's system resolver but
 		// netifd still exposes it under inactive.dns-server. This code runs
 		// only for an explicit ISP-DNS selection. Preserve valid active DNS;
@@ -124,7 +178,7 @@ func parseWANDNS(body []byte, local map[netip.Addr]bool) ([]Endpoint, error) {
 				return false
 			}
 			ip = ip.Unmap()
-			return !ip.IsUnspecified() && !ip.IsLoopback() && !ip.IsMulticast() && !local[ip.WithZone("")]
+			return wanUsable(ip)
 		}
 		if !slices.ContainsFunc(addresses, usable) {
 			addresses = c.info.Inactive.DNS
@@ -135,7 +189,7 @@ func parseWANDNS(body []byte, local map[netip.Addr]bool) ([]Endpoint, error) {
 				continue
 			}
 			ip = ip.Unmap()
-			if ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() || local[ip.WithZone("")] {
+			if !wanUsable(ip) {
 				continue
 			}
 			if ip.Is6() && ip.IsLinkLocalUnicast() && ip.Zone() == "" {
@@ -152,6 +206,12 @@ func parseWANDNS(body []byte, local map[netip.Addr]bool) ([]Endpoint, error) {
 		}
 	}
 	if len(result) == 0 {
+		if len(alternatives) != 0 {
+			return alternatives, nil
+		}
+		if len(candidates) != 0 {
+			return nil, errWANDNSPending
+		}
 		return nil, errWANDNSUnavailable
 	}
 	return result, nil
@@ -168,6 +228,10 @@ func (w *wanStatusOutput) Write(p []byte) (int, error) {
 }
 
 func discoverWANDNS(ctx context.Context) ([]Endpoint, error) {
+	return discoverWANUplinks(ctx, nil, nil)
+}
+
+func discoverWANUplinks(ctx context.Context, configuredDirect func(context.Context) string, families *wanRouteFamilies) ([]Endpoint, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, "/bin/ubus", "call", "network.interface", "dump")
@@ -188,18 +252,33 @@ func discoverWANDNS(ctx context.Context) ([]Endpoint, error) {
 			local[prefix.Addr().Unmap().WithZone("")] = true
 		}
 	}
-	return parseWANDNS(output.body, local)
+	vpnKinds := capture.DiscoverVPNKinds(ctx)
+	if vpnKinds == nil {
+		return nil, errors.New("cannot verify WAN interface types")
+	}
+	servers, err := parseWANUplinks(output.body, local, vpnKinds, Endpoint{}, families)
+	if configuredDirect != nil && errors.Is(err, errWANDNSPending) {
+		fallback, endpointErr := ParseEndpoint(configuredDirect(ctx), true)
+		if endpointErr == nil {
+			return parseWANUplinks(output.body, local, vpnKinds, fallback, families)
+		}
+	}
+	return servers, err
 }
 
 func (w *wanDNSState) refresh(ctx context.Context) error {
 	servers, err := w.lookup(ctx)
-	if err != nil && !errors.Is(err, errWANDNSUnavailable) {
+	pending := errors.Is(err, errWANDNSPending)
+	if err != nil && !pending && !errors.Is(err, errWANDNSUnavailable) {
 		if w.current.Load() == nil {
 			w.current.CompareAndSwap(nil, &wanDNSSnapshot{key: "unavailable"})
 		}
 		return err
 	}
-	next := &wanDNSSnapshot{key: "unavailable"}
+	next := &wanDNSSnapshot{key: "unavailable", unavailable: wanDNSNoUplink}
+	if pending {
+		next.unavailable = wanDNSAwaitingServers
+	}
 	if err == nil {
 		var identity strings.Builder
 		for _, endpoint := range servers {
@@ -211,7 +290,9 @@ func (w *wanDNSState) refresh(ctx context.Context) error {
 			if !ip.IsValid() || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() {
 				continue
 			}
-			endpoint.Protocol = "udp"
+			if endpoint.Protocol == "" {
+				endpoint.Protocol = "udp"
+			}
 			next.servers = append(next.servers, endpoint)
 			identity.WriteString(endpoint.Address + "\x00" + endpoint.Interface + "\x00" + endpoint.WANIdentity)
 			identity.WriteByte('\n')
@@ -222,77 +303,91 @@ func (w *wanDNSState) refresh(ctx context.Context) error {
 			next.key = hex.EncodeToString(sum[:16])
 		}
 	}
-	if previous := w.current.Load(); previous != nil && previous.key == next.key {
-		return nil
+	if previous := w.current.Load(); previous == nil || previous.key != next.key || previous.unavailable != next.unavailable {
+		w.current.Store(next)
 	}
-	w.current.Store(next)
+	if pending {
+		// The default route is active but its DNS can arrive after the
+		// interface event. Clear stale servers now and continue discovery
+		// even if netifd sends no second notification.
+		return err
+	}
 	return nil
 }
 
-func (w *wanDNSState) watch(ctx context.Context, changes <-chan struct{}) {
+func (w *wanDNSState) watch(ctx context.Context, changes <-chan struct{}, retryStartup bool) {
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		case _, ok := <-changes:
-			if !ok {
+		if !retryStartup {
+			select {
+			case <-ctx.Done():
 				return
+			case _, ok := <-changes:
+				if !ok {
+					return
+				}
 			}
-			// Retry the failed notification until status can be verified. A
-			// confirmed missing WAN clears DNS immediately and ends recovery;
-			// stable status never needs periodic polling.
-			backoff := 2 * time.Second
-			for ctx.Err() == nil {
-				refreshed := false
-				for _, delay := range []time.Duration{0, 50 * time.Millisecond, 200 * time.Millisecond, 750 * time.Millisecond, 2 * time.Second} {
-					if delay > 0 {
-						timer := time.NewTimer(delay)
-						select {
-						case <-ctx.Done():
-							timer.Stop()
-							return
-						case <-timer.C:
-						}
-					}
-					if w.refresh(ctx) == nil {
-						refreshed = true
-						break
+		}
+		retryStartup = false
+		// Retry discovery until status can be verified. A
+		// confirmed missing WAN clears DNS immediately and ends recovery;
+		// stable status never needs periodic polling.
+		backoff := 2 * time.Second
+		for ctx.Err() == nil {
+			var refreshErr error
+			for _, delay := range []time.Duration{0, 50 * time.Millisecond, 200 * time.Millisecond, 750 * time.Millisecond, 2 * time.Second} {
+				if delay > 0 {
+					timer := time.NewTimer(delay)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
 					}
 				}
-				if refreshed || ctx.Err() != nil {
+				if refreshErr = w.refresh(ctx); refreshErr == nil {
 					break
 				}
-				// Keep the existing fail-closed behavior after the initial
-				// grace period, but do not require another hotplug event to
-				// recover from an unavailable status reader.
-				w.current.Store(&wanDNSSnapshot{key: "unavailable"})
-				timer := time.NewTimer(backoff)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return
-				case _, ok := <-changes:
-					timer.Stop()
-					if !ok {
-						return
-					}
-				case <-timer.C:
-				}
-				backoff = min(backoff*2, 30*time.Second)
 			}
+			if refreshErr == nil || ctx.Err() != nil {
+				break
+			}
+			// Keep the existing fail-closed behavior after the initial
+			// grace period, but do not require another hotplug event to
+			// recover from an unavailable status reader.
+			if !errors.Is(refreshErr, errWANDNSPending) {
+				w.current.Store(&wanDNSSnapshot{key: "unavailable"})
+			}
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case _, ok := <-changes:
+				timer.Stop()
+				if !ok {
+					return
+				}
+			case <-timer.C:
+			}
+			backoff = min(backoff*2, 30*time.Second)
 		}
 	}
 }
 
 func exchangeWANDNS(ctx context.Context, snapshot *wanDNSSnapshot, query []byte) ([]byte, error) {
-	servers := snapshot.servers
-	if len(servers) == 0 {
+	if len(snapshot.servers) == 0 {
 		return nil, errWANDNSUnavailable
 	}
+	return exchangeDNSUpstreams(ctx, snapshot.servers, &snapshot.preferred, snapshot.tcpPreferred, query)
+}
+
+func exchangeDNSUpstreams(ctx context.Context, servers []Endpoint, preferred *atomic.Uint32,
+	tcpPreferred []dnsTransportPreference, query []byte,
+) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var last error
-	start := int(snapshot.preferred.Load()) % len(servers)
+	start := int(preferred.Load()) % len(servers)
 	attempts := len(servers)
 	if !repeatableDNSQuery(query) {
 		attempts = 1
@@ -306,16 +401,32 @@ func exchangeWANDNS(ctx context.Context, snapshot *wanDNSSnapshot, query []byte)
 		deadline, _ := ctx.Deadline()
 		attempt, cancelAttempt := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(attempts-index))
 		var transport *dnsTransportPreference
-		if selected < len(snapshot.tcpPreferred) {
-			transport = &snapshot.tcpPreferred[selected]
+		if selected < len(tcpPreferred) {
+			transport = &tcpPreferred[selected]
 		}
-		body, err := exchangeAutomaticDNS(attempt, endpoint, query, transport)
+		body, err := exchangeWANEndpoint(attempt, endpoint, query, transport)
 		cancelAttempt()
 		if err == nil {
-			snapshot.preferred.Store(uint32(selected))
+			preferred.Store(uint32(selected))
 			return body, nil
 		}
 		last = err
 	}
 	return nil, last
+}
+
+func exchangeWANEndpoint(ctx context.Context, endpoint Endpoint, query []byte, preference *dnsTransportPreference) ([]byte, error) {
+	switch endpoint.Protocol {
+	case "", "udp", "dns":
+		return exchangeAutomaticDNS(ctx, endpoint, query, preference)
+	case "tcp", "dot":
+		return exchangeWire(ctx, endpoint, query, true, 0)
+	case "doh":
+		dialer := &net.Dialer{Control: bindWANInterface(endpoint.Interface)}
+		transport := &http.Transport{ForceAttemptHTTP2: true, DialContext: dialer.DialContext}
+		defer transport.CloseIdleConnections()
+		return exchangeDoH(ctx, newDoHClient(transport), endpoint.URL, query)
+	default:
+		return nil, errors.New("invalid WAN bootstrap DNS transport")
+	}
 }

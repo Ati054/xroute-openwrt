@@ -2,18 +2,51 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"encoding/json"
 	"github.com/Ati054/xroute-openwrt/internal/catalog"
+	"github.com/Ati054/xroute-openwrt/internal/dnsproxy"
 	"github.com/Ati054/xroute-openwrt/internal/health"
 	"github.com/Ati054/xroute-openwrt/internal/settings"
 	"github.com/Ati054/xroute-openwrt/internal/xray"
 )
+
+func TestDNSTestWaitsForControllerSocketAfterCoreStartup(t *testing.T) {
+	paths := Paths{RunRoot: t.TempDir()}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		reply, err := RequestDNSTest(ctx, paths, "example.com", "02:11:22:33:44:55")
+		if err == nil && (len(reply) != 1 || reply[0].RCode != 2) {
+			err = errors.New("wrong diagnostic response")
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("diagnostic returned before service readiness: %v", err)
+	case <-time.After(60 * time.Millisecond):
+	}
+	_, stop, err := startReloadServer(ctx, paths, func(req reloadRequest) (reloadResult, bool) {
+		if req.operation != "dns-test" || req.domain != "example.com" || req.source != "02:11:22:33:44:55" {
+			return reloadResult{Status: "error", Error: "wrong DNS diagnostic request"}, true
+		}
+		return reloadResult{Status: "applied", DNS: []dnsproxy.DiagnosticReply{{Type: "A", RCode: 2}}}, true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
 
 func reloadFixture() settings.Config {
 	return settings.Config{Enabled: true, RouteEnabled: true, Base: xray.DefaultBaseConfig(), Subscriptions: []settings.Subscription{{ID: "fixture", URL: "https://example.com/fixture"}}, Policies: []settings.Policy{{ID: "main", Mode: "best", SelectionOrder: []string{"country:CA"}, Health: health.Policy{ActiveLivenessSeconds: 3}}}}
@@ -115,6 +148,89 @@ func TestReloadSocketRequiresExplicitRestartResponse(t *testing.T) {
 	defer cancelCall()
 	if err := RequestReload(call, paths); !errors.Is(err, ErrRestartRequired) {
 		t.Fatal(err)
+	}
+}
+
+func TestReloadDeadlines(t *testing.T) {
+	started := time.Unix(123, 0)
+	for _, test := range []struct {
+		name        string
+		operation   string
+		caller      time.Time
+		work, reply time.Duration
+	}{
+		{name: "no caller deadline", operation: "reload", work: 30 * time.Second, reply: 65 * time.Second},
+		{name: "caller before work", operation: "reload", caller: started.Add(2 * time.Second), work: 2 * time.Second, reply: 2 * time.Second},
+		{name: "caller during confirmation", operation: "reload", caller: started.Add(45 * time.Second), work: 30 * time.Second, reply: 45 * time.Second},
+		{name: "caller after server limit", operation: "reload", caller: started.Add(90 * time.Second), work: 30 * time.Second, reply: 65 * time.Second},
+		{name: "expired", operation: "reload", caller: started.Add(-time.Second), work: -time.Second, reply: -time.Second},
+		{name: "init without caller deadline", operation: "init-reload", work: 65 * time.Second, reply: 105 * time.Second},
+		{name: "init caller before work", operation: "init-reload", caller: started.Add(50 * time.Second), work: 50 * time.Second, reply: 50 * time.Second},
+		{name: "init caller during confirmation", operation: "init-reload", caller: started.Add(75 * time.Second), work: 65 * time.Second, reply: 75 * time.Second},
+		{name: "init caller after server limit", operation: "init-reload", caller: started.Add(120 * time.Second), work: 65 * time.Second, reply: 105 * time.Second},
+		{name: "expired init", operation: "init-reload", caller: started.Add(-time.Second), work: -time.Second, reply: -time.Second},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			work, reply := reloadDeadlines(started, test.caller, test.operation)
+			if !work.Equal(started.Add(test.work)) || !reply.Equal(started.Add(test.reply)) {
+				t.Fatalf("got work=%s reply=%s", work.Sub(started), reply.Sub(started))
+			}
+		})
+	}
+}
+
+func TestReloadSocketAppliesWorkLimitByOperation(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		t.Skip("Unix sockets are exercised on Linux and ARM")
+	}
+	paths := Paths{RunRoot: t.TempDir()}
+	deadlines := make(chan time.Time, 1)
+	_, stop, err := startReloadServer(t.Context(), paths, func(req reloadRequest) (reloadResult, bool) {
+		deadline, _ := req.ctx.Deadline()
+		deadlines <- deadline
+		return reloadResult{Status: "applied"}, true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	started := time.Now()
+	if err := RequestReload(t.Context(), paths); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-deadlines; got.Before(started.Add(30*time.Second)) || got.After(time.Now().Add(30*time.Second)) {
+		t.Fatalf("wrong reload work deadline: %s after request", got.Sub(started))
+	}
+	started = time.Now()
+	if err := RequestInitReload(t.Context(), paths, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-deadlines; got.Before(started.Add(65*time.Second)) || got.After(time.Now().Add(65*time.Second)) {
+		t.Fatalf("wrong init reload work deadline: %s after request", got.Sub(started))
+	}
+	caller, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	want, _ := caller.Deadline()
+	if err := RequestReload(caller, paths); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-deadlines; !got.Equal(want) {
+		t.Fatalf("reload ignored caller deadline: got %v, want %v", got, want)
+	}
+	if err := RequestInitReload(caller, paths, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-deadlines; !got.Equal(want) {
+		t.Fatalf("init reload ignored caller deadline: got %v, want %v", got, want)
+	}
+	for _, operation := range []string{"refresh", "dns-test", "wan-dns-refresh", "capture-restore"} {
+		started := time.Now()
+		if _, err := exchangeControl(t.Context(), paths, controlMessage{Operation: operation}); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-deadlines; got.Before(started.Add(20*time.Second)) || got.After(time.Now().Add(20*time.Second)) {
+			t.Fatalf("%s changed work deadline to %s after request", operation, got.Sub(started))
+		}
 	}
 }
 

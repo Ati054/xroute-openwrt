@@ -1,11 +1,13 @@
 package subscriptioncatalog
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"os"
 	"sync"
 )
@@ -51,6 +53,15 @@ func Inspect(path, id string) (Ref, error) {
 }
 
 func Open(path string, ref Ref) (*Reader, error) {
+	return OpenContext(context.Background(), path, ref)
+}
+
+// OpenContext verifies the same sealed catalog as Open and lets a canceled
+// background operation stop reading it between checksum blocks.
+func OpenContext(ctx context.Context, path string, ref Ref) (*Reader, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := validateRef(ref); err != nil {
 		return nil, err
 	}
@@ -59,10 +70,10 @@ func Open(path string, ref Ref) (*Reader, error) {
 		return nil, err
 	}
 	defer root.Close()
-	return openReader(root, ref)
+	return openReader(ctx, root, ref)
 }
 
-func openReader(root *os.Root, ref Ref) (*Reader, error) {
+func openReader(ctx context.Context, root *os.Root, ref Ref) (*Reader, error) {
 	child, err := openDirectory(root, ref.Generation)
 	if err != nil {
 		return nil, err
@@ -95,6 +106,10 @@ func openReader(root *os.Root, ref Ref) (*Reader, error) {
 	names := append([]string{"records.bin", "metadata.bin"}, indexNames[:]...)
 	digests := append([]FileDigest{ref.Records, ref.Metadata}, ref.Indexes[:]...)
 	for i, name := range names {
+		if err := ctx.Err(); err != nil {
+			_ = reader.Close()
+			return nil, err
+		}
 		file, err := openRegular(child, name)
 		if err != nil {
 			_ = reader.Close()
@@ -106,7 +121,7 @@ func openReader(root *os.Root, ref Ref) (*Reader, error) {
 			_ = reader.Close()
 			return nil, ErrIntegrity
 		}
-		digest, err := digestFile(file)
+		digest, err := digestFileContext(ctx, file)
 		if err != nil || digest != digests[i] {
 			_ = reader.Close()
 			if err != nil {
@@ -150,6 +165,20 @@ func (reader *Reader) Close() error {
 }
 
 func (reader *Reader) Get(ctx context.Context, id string) (Record, error) {
+	return reader.get(ctx, id, 0)
+}
+
+// GetBounded checks the immutable index length before allocating a private
+// record. Callers resolving a smaller bounded plan need not read a full-sized
+// catalog record merely to discover it exceeds their own byte budget.
+func (reader *Reader) GetBounded(ctx context.Context, id string, maxBytes int64) (Record, error) {
+	if maxBytes < 1 {
+		return Record{}, ErrLimit
+	}
+	return reader.get(ctx, id, maxBytes)
+}
+
+func (reader *Reader) get(ctx context.Context, id string, maxBytes int64) (Record, error) {
 	reader.mu.RLock()
 	defer reader.mu.RUnlock()
 	if reader.closed {
@@ -161,6 +190,9 @@ func (reader *Reader) Get(ctx context.Context, id string) (Record, error) {
 	entry, _, err := reader.lookup(ctx, 0, sha256.Sum256([]byte(id)))
 	if err != nil {
 		return Record{}, err
+	}
+	if maxBytes > 0 && entry.length > uint64(maxBytes) {
+		return Record{}, ErrLimit
 	}
 	record, err := reader.readRecord(entry)
 	if err == nil && record.ID != id {
@@ -275,11 +307,15 @@ func readFrame(file *os.File, size int64, offset, expected uint64) ([]byte, uint
 func readFrameAt(file interface {
 	ReadAt([]byte, int64) (int, error)
 }, size int64, offset, expected uint64) ([]byte, uint64, error) {
+	return readFrameWith(file.ReadAt, size, offset, expected)
+}
+
+func readFrameWith(read func([]byte, int64) (int, error), size int64, offset, expected uint64) ([]byte, uint64, error) {
 	if offset > uint64(size) || uint64(size)-offset < 4 {
 		return nil, 0, ErrIntegrity
 	}
 	var header [4]byte
-	if _, err := file.ReadAt(header[:], int64(offset)); err != nil {
+	if _, err := read(header[:], int64(offset)); err != nil {
 		return nil, 0, ErrIntegrity
 	}
 	length := uint64(binary.BigEndian.Uint32(header[:]))
@@ -287,7 +323,7 @@ func readFrameAt(file interface {
 		return nil, 0, ErrIntegrity
 	}
 	data := make([]byte, int(length))
-	if _, err := file.ReadAt(data, int64(offset)+4); err != nil {
+	if _, err := read(data, int64(offset)+4); err != nil {
 		return nil, 0, ErrIntegrity
 	}
 	return data, offset + 4 + length, nil
@@ -350,6 +386,13 @@ func (reader *Reader) walk(ctx context.Context, metadata bool, visit func([]byte
 	if reader.bulkAdvice != nil {
 		bulk.window.advise = reader.bulkAdvice
 	}
+	read := bulk.ReadAt
+	if metadata {
+		// Metadata walks are sequential. Read a window at a time while
+		// preserving the existing frame size and context checks.
+		buffer := bufio.NewReaderSize(io.NewSectionReader(bulk, 0, size), 32<<10)
+		read = func(data []byte, _ int64) (int, error) { return io.ReadFull(buffer, data) }
+	}
 	defer func() {
 		reader.mu.RLock()
 		defer reader.mu.RUnlock()
@@ -367,7 +410,7 @@ func (reader *Reader) walk(ctx context.Context, metadata bool, visit func([]byte
 			reader.mu.RUnlock()
 			return ErrClosed
 		}
-		data, next, err := readFrameAt(bulk, size, offset, 0)
+		data, next, err := readFrameWith(read, size, offset, 0)
 		reader.mu.RUnlock()
 		if err != nil {
 			if err := ctx.Err(); err != nil {

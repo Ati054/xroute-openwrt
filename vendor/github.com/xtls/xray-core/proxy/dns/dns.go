@@ -164,7 +164,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, d internet.
 	srcNetwork := ob.Target.Network
 
 	dest := ob.Target
-	managedRelay := ob.Tag == "resproxy-local-dns"
+	managedRelay := dns_proto.IsManagedRelay(ob.Tag)
 	if h.rewriteServer.Network != net.Network_Unknown {
 		dest.Network = h.rewriteServer.Network
 	}

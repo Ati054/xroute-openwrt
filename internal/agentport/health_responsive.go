@@ -74,10 +74,31 @@ func (runtime *responsiveSelectorRuntime) Reload() (healthPool, bool, error) {
 	}
 	if runtime.laneFactory != nil {
 		count := healthProbeLaneCount(pool)
+		if len(runtime.backgrounds) > count && runtime.optsCoreOwned() && runtime.backgroundDone != nil && !runtime.backgroundJobComplete() {
+			return pool, false, errHealthYield
+		}
 		for len(runtime.backgrounds) < count {
 			runtime.backgrounds = append(runtime.backgrounds, runtime.laneFactory(len(runtime.backgrounds)+1))
 		}
 		for _, lane := range runtime.backgrounds[count:] {
+			if lane.opts.CoreScope != nil {
+				lane.ownedControl.mu.Lock()
+				busy := len(lane.ownedControl.jobs) > 0
+				lane.ownedControl.mu.Unlock()
+				if busy {
+					return pool, false, errHealthYield
+				}
+				parent := runtime.ctx
+				if parent == nil {
+					parent = context.Background()
+				}
+				cleanup, done := context.WithTimeout(parent, 3*time.Second)
+				err := lane.closeOwned(cleanup)
+				done()
+				if err != nil {
+					return pool, false, errHealthYield
+				}
+			}
 			lane.closeCatalog()
 		}
 		runtime.backgrounds = runtime.backgrounds[:count]
@@ -85,6 +106,19 @@ func (runtime *responsiveSelectorRuntime) Reload() (healthPool, bool, error) {
 	reset = runtime.pendingReset
 	runtime.pendingReset = false
 	return pool, reset, nil
+}
+
+func (runtime *responsiveSelectorRuntime) optsCoreOwned() bool {
+	_, ok := runtime.selectorRuntime.(interface {
+		ownedPolicyProof(string) (ownedHealthProof, bool)
+	})
+	if !ok {
+		return false
+	}
+	if base, ok := runtime.selectorRuntime.(*xraySelectorRuntime); ok {
+		return base.opts.CoreScope != nil
+	}
+	return false
 }
 
 // An active probe is evidence only for the generation in which it started.

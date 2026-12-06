@@ -52,6 +52,10 @@ func (m *SessionManager) Count() int {
 }
 
 func (m *SessionManager) Allocate(Strategy *ClientStrategy, input buf.Reader, output buf.Writer) *Session {
+	return m.AllocateWithCompletion(Strategy, input, output, nil)
+}
+
+func (m *SessionManager) AllocateWithCompletion(Strategy *ClientStrategy, input buf.Reader, output buf.Writer, complete func()) *Session {
 	m.Lock()
 	defer m.Unlock()
 
@@ -64,11 +68,12 @@ func (m *SessionManager) Allocate(Strategy *ClientStrategy, input buf.Reader, ou
 
 	m.count++
 	s := &Session{
-		input:  input,
-		output: output,
-		ID:     m.count,
-		parent: m,
-		done:   done.New(),
+		input:    input,
+		output:   output,
+		ID:       m.count,
+		parent:   m,
+		done:     done.New(),
+		complete: complete,
 	}
 	m.sessions[s.ID] = s
 	return s
@@ -157,14 +162,16 @@ func (m *SessionManager) Close() error {
 
 // Session represents a client connection in a Mux connection.
 type Session struct {
-	input        buf.Reader
-	output       buf.Writer
-	parent       *SessionManager
-	ID           uint16
-	transferType protocol.TransferType
-	closed       bool
-	done         *done.Instance
-	XUDP         *XUDP
+	input         buf.Reader
+	output        buf.Writer
+	parent        *SessionManager
+	ID            uint16
+	transferType  protocol.TransferType
+	closed        bool
+	done          *done.Instance
+	XUDP          *XUDP
+	complete      func()
+	inputFinished bool
 }
 
 // Close closes all resources associated with this session.
@@ -200,7 +207,25 @@ func (s *Session) Close(locked bool) error {
 		XUDPManager.Unlock()
 	}
 	s.parent.Remove(locked, s.ID)
+	s.completeIfFinished()
 	return nil
+}
+
+// FinishInput runs after fetchInput has flushed its final End frame. A remote
+// End can close the session before that goroutine finishes; releasing its
+// handler at Close alone would let retirement close the shared writer early.
+func (s *Session) FinishInput() {
+	s.parent.Lock()
+	defer s.parent.Unlock()
+	s.inputFinished = true
+	s.completeIfFinished()
+}
+
+func (s *Session) completeIfFinished() {
+	if s.closed && s.inputFinished && s.complete != nil {
+		s.complete()
+		s.complete = nil
+	}
 }
 
 // NewReader creates a buf.Reader based on the transfer type of this Session.

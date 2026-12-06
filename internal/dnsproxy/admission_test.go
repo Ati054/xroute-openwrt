@@ -20,6 +20,12 @@ func listenerFixture(t *testing.T, delay time.Duration, workBytes int64, options
 }
 
 func listenerFixtureObserved(t *testing.T, delay time.Duration, workBytes int64, observe func(net.PacketConn) net.PacketConn, options ...func(*server)) (*server, string, func()) {
+	return listenerFixtureWithAnswer(t, delay, workBytes, observe, func(query []byte) []byte {
+		return cacheableDoHReply(query, 42)
+	}, options...)
+}
+
+func listenerFixtureWithAnswer(t *testing.T, delay time.Duration, workBytes int64, observe func(net.PacketConn) net.PacketConn, answer func([]byte) []byte, options ...func(*server)) (*server, string, func()) {
 	t.Helper()
 	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query, _ := io.ReadAll(r.Body)
@@ -29,7 +35,7 @@ func listenerFixtureObserved(t *testing.T, delay time.Duration, workBytes int64,
 			return
 		}
 		w.Header().Set("Content-Type", "application/dns-message")
-		w.Write(cacheableDoHReply(query, 42))
+		w.Write(answer(query))
 	}))
 	upstream.EnableHTTP2 = true
 	upstream.StartTLS()

@@ -5,13 +5,32 @@ import (
 	"testing"
 )
 
+func TestVPNDiscoveryRecognizesActiveAmneziaKernelAndUserspacePeers(t *testing.T) {
+	links := []link{
+		{name: "home-egress", kind: "amneziawg", up: true},
+		{name: "userspace", kind: "tuntap", up: true},
+		{name: "down", kind: "amneziawg"},
+		{name: "wg0", kind: "wireguard", up: true},
+		{name: "zte-usb", kind: "device", up: true},
+	}
+	kinds := activeVPNKinds(links)
+	if len(kinds) != 3 || kinds["home-egress"] != "AmneziaWG" || kinds["wg0"] != "WireGuard" {
+		t.Fatalf("incorrect active VPN inventory: %v", kinds)
+	}
+	peers := wireGuardAddresses([]byte("home-egress key 192.0.2.10:51820\nuserspace key [2001:db8::1]:51820\ndown key 192.0.2.11:51820\nwg0 key 192.0.2.12:51820\n"), kinds, "AmneziaWG")
+	if len(peers) != 2 || peers[0] != (AutomaticIP{"192.0.2.10", "AmneziaWG · home-egress", "endpoint"}) ||
+		peers[1] != (AutomaticIP{"2001:db8::1", "AmneziaWG · userspace", "endpoint"}) {
+		t.Fatalf("incorrect AmneziaWG endpoints: %v", peers)
+	}
+}
+
 func TestVPNDiscoveryOnlyUsesActiveTunnelRoutesAndLiteralPeers(t *testing.T) {
 	kinds := map[string]string{"wg0": "WireGuard", "tun0": "VPN"}
 	routes := routeAddresses([]byte(`[{"dst":"default","dev":"wg0"},{"dst":"203.0.113.0/24","dev":"wg0"},{"dst":"198.51.100.1","dev":"tun0"},{"dst":"192.0.2.0/24","dev":"wan"},{"dst":"10.0.0.1","dev":"wg0","type":"local"}]`), kinds)
 	if len(routes) != 2 || routes[0].IP != "203.0.113.0/24" || routes[1].IP != "198.51.100.1/32" {
 		t.Fatalf("routes: %+v", routes)
 	}
-	peers := wireGuardAddresses([]byte("wg0 public-key 192.0.2.20:51820\nwg0 public-key [2001:db8::20]:51820\nwg0 public-key (none)\nwg0 public-key hostname:51820\nother key 192.0.2.21:51820\n"), kinds)
+	peers := wireGuardAddresses([]byte("wg0 public-key 192.0.2.20:51820\nwg0 public-key [2001:db8::20]:51820\nwg0 public-key (none)\nwg0 public-key hostname:51820\nother key 192.0.2.21:51820\n"), kinds, "WireGuard")
 	if len(peers) != 2 || peers[0].IP != "192.0.2.20" || peers[1].IP != "2001:db8::20" || strings.Contains(peers[0].Source, "public-key") {
 		t.Fatalf("peers: %+v", peers)
 	}

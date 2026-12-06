@@ -1,0 +1,33 @@
+#!/bin/sh
+
+# rc.common acquires the procd service lock even for init extra commands.
+# Only the detached reload worker enters that path.
+[ "$#" -eq 2 ] && [ "${#2}" -eq 32 ] || exit 2
+case "$2" in *[!a-f0-9]*) exit 2;; esac
+
+dir=/var/run/resproxy/overview-activation
+receipt="$dir/$2"
+
+case "$1" in
+ queue)
+  umask 077
+  mkdir -p "$dir" || exit 1
+  find "$dir" -maxdepth 1 -type f -mmin +10 -delete 2>/dev/null || :
+  (
+   code=0
+   /etc/init.d/resproxy reload || code=$?
+   printf '%s\n' "$code" > "$receipt.tmp" && mv -f "$receipt.tmp" "$receipt"
+  ) </dev/null >/dev/null 2>&1 &
+  printf 'queued\n'
+  ;;
+ status)
+  if [ ! -f "$receipt" ]; then
+   printf 'pending\n'
+  elif read -r code < "$receipt" && [ "$code" = 0 ]; then
+   printf 'ready\n'
+  else
+   printf 'failed\n'
+  fi
+  ;;
+ *) exit 2;;
+esac

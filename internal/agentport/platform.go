@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Ati054/xroute-openwrt/internal/dnsroute"
+	"github.com/Ati054/xroute-openwrt/internal/xray"
 )
 
 // Options contains only the fields used by the client health controller.
@@ -19,9 +20,12 @@ import (
 // outside this OpenWrt port.
 type Options struct {
 	DNSRoutes               *dnsroute.Registry
+	CoreScope               xray.CoreScopeProvider
+	PolicyGeneration        func() string // authoritative configuration/security generation
 	URLTestWarmCompare      bool
 	URLTestPlanningMode     URLTestPlanningMode
 	BackgroundBusy          func() bool
+	StartupDone             <-chan struct{} // proxy routes and LAN capture are ready
 	OnProgress              func()
 	XrayProcessName         string
 	RunXrayCommand          func(context.Context, string, ...string) ([]byte, error)
@@ -40,6 +44,18 @@ type Options struct {
 	ProbeBasePort           int
 	PrepareOutbound         func(context.Context, map[string]any) error
 	ReleaseOutbound         func(string)
+}
+
+func (opts Options) startupInProgress() bool {
+	if opts.StartupDone == nil {
+		return false
+	}
+	select {
+	case <-opts.StartupDone:
+		return false
+	default:
+		return true
+	}
 }
 
 func (opts Options) xrayProcessName() string {

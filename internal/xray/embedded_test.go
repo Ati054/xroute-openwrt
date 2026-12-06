@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -78,6 +79,36 @@ func TestEmbeddedCoreLiveTransactionsAndLifecycle(t *testing.T) {
 		if err != nil || string(body) != "embedded-core-traffic" {
 			t.Fatalf("traffic %q %v", body, err)
 		}
+	}
+	verify()
+	withDevice := config
+	withDevice.Policies = append(slices.Clone(config.Policies), BasePolicy{
+		ID: "qa-device", SourceCIDRs: []string{"192.0.2.77/32"},
+	})
+	devicePort := withDevice.PolicyDNSPort(1)
+	prepared, err := manager.StageProfileHandlers(ctx, config, withDevice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inlets, err := manager.InboundPorts(ctx)
+	if err != nil || !slices.Equal(inlets["resproxy-dns-qa-device"], []int{devicePort}) {
+		t.Fatalf("the new listener was not installed on the same core: %v", err)
+	}
+	verify()
+	if err := prepared.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	busy, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", devicePort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	failed, err := manager.StageProfileHandlers(ctx, config, withDevice)
+	if err == nil || failed == nil {
+		t.Fatalf("a busy listener was accepted: %v", err)
+	}
+	if err := failed.Rollback(ctx); err != nil {
+		t.Fatal(err)
 	}
 	verify()
 	next := config

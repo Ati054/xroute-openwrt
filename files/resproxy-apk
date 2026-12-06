@@ -1,0 +1,30 @@
+#!/bin/sh
+# OpenWrt's PATH resolves this package-owned shim before /usr/bin/apk.
+profile=$(/usr/bin/ucode -e '
+	import { cursor } from "uci";
+	let main = cursor().get_all("/etc/config/resproxy")?.main;
+	if (main?.enabled == "1")
+		print(main.package_policy || "");
+') || profile=
+if [ -n "$profile" ]; then
+	export XROUTE_APK_PROFILE="$profile"
+	active= port=
+	read -r active port 2>/dev/null </var/run/resproxy/package-proxy.ready || :
+	if [ "$active" = "$profile" ] && [ "$port" = 19079 ]; then
+		proxy="http://127.0.0.1:$port"
+		export XROUTE_APK_HTTP_PROXY="$proxy"
+	else
+		# Local APK operations remain available while the selected profile starts.
+		# The download helper waits for the selected profile's acknowledgement.
+		proxy=http://127.0.0.1:1
+		export XROUTE_APK_HTTP_PROXY=
+	fi
+	export PATH="/usr/libexec/resproxy/apk-proxy:$PATH"
+	# Preserve administrator exclusions, including a deliberately empty value.
+	if [ "${no_proxy+x}${NO_PROXY+x}" = "" ]; then
+		NO_PROXY="127.0.0.0/8,localhost,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+		export NO_PROXY
+	fi
+	export http_proxy="$proxy" https_proxy="$proxy" HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy"
+fi
+exec /usr/bin/apk "$@"

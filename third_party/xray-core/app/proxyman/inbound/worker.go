@@ -335,7 +335,7 @@ func (w *udpWorker) callback(b *buf.Buffer, source net.Destination, originalDest
 	// DNS requests are datagrams, not idle UDP sessions. Dispatch each one
 	// independently so replies can release sockets immediately without losing
 	// other requests pipelined through the client's same source port.
-	singleDNS := (w.tag == "resproxy-dns-transparent" || w.tag == "resproxy-dns-transparent6") && dnsproto.IsRequestPacket(b.Bytes())
+	singleDNS := dnsproto.IsManagedInbound(w.tag) && dnsproto.IsRequestPacket(b.Bytes())
 	var dnsOrigin *session.DNSOrigin
 	if singleDNS && session.DNSOriginEnabled() {
 		origin := session.NewDNSOrigin(b.Bytes(), 1)

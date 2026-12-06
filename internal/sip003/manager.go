@@ -1,15 +1,16 @@
 package sip003
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,45 +33,50 @@ type Manager struct {
 	mu         sync.Mutex
 	entries    map[string]*helper
 	tags       map[string]string
+	owned      map[string]int
 	BinaryPath func(string) string
 	closed     bool
 }
 
 func NewManager() *Manager {
-	return &Manager{entries: map[string]*helper{}, tags: map[string]string{}, BinaryPath: Binary}
+	return &Manager{entries: map[string]*helper{}, tags: map[string]string{}, owned: map[string]int{}, BinaryPath: Binary}
 }
 
 // Prepare is called at use time, never while importing an entire subscription.
 // Stable loopback ports allow an exited helper to restart without replacing Xray.
 func (m *Manager) Prepare(ctx context.Context, out map[string]any) error {
-	raw, exists := out[Metadata]
-	if !exists {
-		return nil
+	return m.prepare(ctx, out, false)
+}
+
+// AcquireOwned returns one helper lease for an actual core handler incarnation.
+// Inventory sweep and the legacy Release API cannot revoke this lease.
+func (m *Manager) AcquireOwned(ctx context.Context, out map[string]any) (func(), error) {
+	if _, exists := out[Metadata]; !exists {
+		return nil, nil
 	}
-	body, _ := json.Marshal(raw)
-	var cfg Config
-	if json.Unmarshal(body, &cfg) != nil {
-		return errors.New("invalid plugin configuration")
+	tag, _ := out["tag"].(string)
+	if err := m.prepare(ctx, out, true); err != nil {
+		return nil, err
 	}
-	validated, err := Parse(cfg.Name + ";" + cfg.Options)
+	var once sync.Once
+	return func() { once.Do(func() { m.releaseOwned(tag) }) }, nil
+}
+
+func (m *Manager) prepare(ctx context.Context, out map[string]any, owned bool) error {
+	plugin, exists, err := DescribeOutbound(out)
 	if err != nil {
 		return err
 	}
-	cfg = validated
-	settings, ok := out["settings"].(map[string]any)
-	if !ok || out["protocol"] != "shadowsocks" {
-		return errors.New("invalid plugin outbound")
+	if !exists {
+		return nil
 	}
-	host, _ := settings["address"].(string)
-	port := 0
-	switch v := settings["port"].(type) {
-	case int:
-		port = v
-	case float64:
-		port = int(v)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	cfg, host, port := plugin.Config, plugin.Host, plugin.Port
+	settings := out["settings"].(map[string]any)
 	tag, _ := out["tag"].(string)
-	if host == "" || port < 1 || port > 65535 || tag == "" {
+	if tag == "" {
 		return errors.New("invalid plugin endpoint")
 	}
 	key := fmt.Sprintf("%x", sha256.Sum256([]byte(cfg.Name+"\x00"+cfg.Options+"\x00"+net.JoinHostPort(host, strconv.Itoa(port)))))
@@ -78,6 +84,15 @@ func (m *Manager) Prepare(ctx context.Context, out map[string]any) error {
 	defer m.mu.Unlock()
 	if m.closed {
 		return errors.New("plugin supervisor is stopped")
+	}
+	if old := m.tags[tag]; old != "" && old != key {
+		return errors.New("plugin owner already has another endpoint")
+	}
+	if !owned && m.owned[tag] > 0 {
+		return errors.New("plugin owner requires its retained lease")
+	}
+	if owned && m.tags[tag] != "" && m.owned[tag] == 0 {
+		return errors.New("legacy plugin owner cannot become an owned lease")
 	}
 	h := m.entries[key]
 	if h == nil {
@@ -120,6 +135,9 @@ func (m *Manager) Prepare(ctx context.Context, out map[string]any) error {
 	h.owners[tag] = true
 	h.last = time.Now()
 	m.tags[tag] = key
+	if owned {
+		m.owned[tag]++
+	}
 	delete(out, Metadata)
 	settings["address"] = "127.0.0.1"
 	settings["port"] = h.port
@@ -188,9 +206,35 @@ func (m *Manager) stop(h *helper) {
 func (m *Manager) Release(tag string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.owned[tag] > 0 {
+		return
+	}
 	if key := m.tags[tag]; key != "" {
 		delete(m.entries[key].owners, tag)
 		delete(m.tags, tag)
+	}
+}
+
+func (m *Manager) releaseOwned(tag string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.owned[tag] > 1 {
+		m.owned[tag]--
+		return
+	}
+	if m.owned[tag] == 0 {
+		return
+	}
+	delete(m.owned, tag)
+	if key := m.tags[tag]; key != "" {
+		h := m.entries[key]
+		delete(h.owners, tag)
+		delete(m.tags, tag)
+		// Legacy owners can still have accepted TCP streams after unregister.
+		// Preserve that compatibility until the common watcher observes idle.
+		if len(h.owners) == 0 && !hasConnections(h.port) {
+			m.stop(h)
+		}
 	}
 }
 
@@ -203,6 +247,9 @@ func (m *Manager) Sweep(ctx context.Context, loaded map[string]bool) {
 	}
 	if loaded != nil {
 		for tag, key := range m.tags {
+			if m.owned[tag] > 0 {
+				continue
+			}
 			if !loaded[tag] {
 				delete(m.entries[key].owners, tag)
 				delete(m.tags, tag)
@@ -244,18 +291,31 @@ func (m *Manager) Close() {
 func hasConnections(port int) bool {
 	file, err := os.Open("/proc/net/tcp")
 	if err != nil {
-		return false
+		return runtime.GOOS == "linux"
 	}
 	defer file.Close()
-	body, _ := io.ReadAll(io.LimitReader(file, 1<<20))
-	suffix := fmt.Sprintf(":%04X", port)
-	for _, line := range strings.Split(string(body), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) > 3 && fields[3] == "01" && strings.HasSuffix(fields[1], suffix) {
+	return pluginTCPInUse(file, port)
+}
+
+func pluginTCPInUse(table io.Reader, port int) bool {
+	endpoint := fmt.Sprintf("0100007F:%04X", port)
+	limited := &io.LimitedReader{R: table, N: (1 << 20) + 1}
+	rows := bufio.NewScanner(limited)
+	for rows.Scan() {
+		fields := strings.Fields(rows.Text())
+		if len(fields) < 4 || fields[1] != endpoint && fields[2] != endpoint {
+			continue
+		}
+		// A half-closed socket can still transfer data in the other
+		// direction. Only the listening and fully closed states are idle.
+		switch fields[3] {
+		case "06", "07", "0A": // TIME_WAIT, CLOSE, LISTEN
+		default:
 			return true
 		}
 	}
-	return false
+	// An unreadable or incomplete inventory is no proof that the process is idle.
+	return rows.Err() != nil || limited.N == 0
 }
 
 func (m *Manager) HasEntries() bool {

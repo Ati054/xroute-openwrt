@@ -24,7 +24,7 @@ func (managedDNSHeader) Domain() string   { return "" }
 // through to normal HTTP/TLS/QUIC classification and the client's routing list.
 func managedDNSSniffers(ctx context.Context) []protocolSnifferWithMetadata {
 	in := session.InboundFromContext(ctx)
-	if in == nil || (in.Tag != "resproxy-dns-transparent" && in.Tag != "resproxy-dns-transparent6") {
+	if in == nil || !dnsproto.IsManagedInbound(in.Tag) {
 		return nil
 	}
 	return []protocolSnifferWithMetadata{

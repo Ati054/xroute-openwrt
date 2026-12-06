@@ -1,0 +1,12 @@
+#!/bin/sh
+
+if [ "$#" -eq 1 ] && [ "$1" = settings ]; then
+	exec /usr/bin/resproxyd warp-settings
+fi
+
+[ "$#" -ge 2 ] || exit 2
+[ "$2" = --accept-terms ] || exit 2
+case "$1" in
+	masque|wireguard) exec /usr/bin/resproxyd warp-register "$@" ;;
+	*) exit 2 ;;
+esac

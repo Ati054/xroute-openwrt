@@ -5,7 +5,6 @@ package subscription
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -13,6 +12,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/Ati054/xroute-openwrt/internal/outbounddefinition"
+	xrayuuid "github.com/xtls/xray-core/common/uuid"
 )
 
 var (
@@ -28,21 +30,40 @@ func parseProviderVLESSLink(link, entityID string) (map[string]any, string, erro
 
 func parseVLESSLink(link, entityID string, providerLink bool) (map[string]any, string, error) {
 	parsed, err := url.Parse(link)
-	if err != nil || strings.ToLower(parsed.Scheme) != "vless" || parsed.User == nil {
+	if err != nil {
 		return nil, "", errors.New("independent reserve must be one valid VLESS link")
 	}
-	uuid := strings.ToLower(parsed.User.Username())
-	if _, hasPassword := parsed.User.Password(); hasPassword || !reserveUUIDPattern.MatchString(uuid) {
+	query, err := url.ParseQuery(parsed.RawQuery)
+	if err != nil {
+		return nil, "", errors.New("VLESS reserve query is invalid")
+	}
+	return parseVLESSNode(parsed, query, entityID, providerLink)
+}
+
+func parseVLESSNode(parsed *url.URL, query url.Values, entityID string, providerLink bool) (map[string]any, string, error) {
+	if strings.ToLower(parsed.Scheme) != "vless" || parsed.User == nil {
+		return nil, "", errors.New("independent reserve must be one valid VLESS link")
+	}
+	id := parsed.User.Username()
+	if _, hasPassword := parsed.User.Password(); hasPassword {
 		return nil, "", errors.New("VLESS reserve UUID is invalid")
+	}
+	uuid := strings.ToLower(id)
+	if !reserveUUIDPattern.MatchString(id) {
+		if !providerLink || len(id) > 30 || !validPassword(id) {
+			return nil, "", errors.New("VLESS reserve UUID is invalid")
+		}
+		// The core maps short IDs to UUIDs using their original case.
+		mapped, err := xrayuuid.ParseString(id)
+		if err != nil {
+			return nil, "", errors.New("VLESS reserve UUID is invalid")
+		}
+		uuid = mapped.String()
 	}
 	hostname := parsed.Hostname()
 	port, portErr := strconv.Atoi(parsed.Port())
 	if portErr != nil || port < 1 || port > 65535 || !validReserveHost(hostname) {
 		return nil, "", errors.New("VLESS reserve server or port is invalid")
-	}
-	query, err := url.ParseQuery(parsed.RawQuery)
-	if err != nil {
-		return nil, "", errors.New("VLESS reserve query is invalid")
 	}
 	one := func(name, fallback string) string {
 		if values, exists := query[name]; exists && len(values) > 0 {
@@ -52,6 +73,9 @@ func parseVLESSLink(link, entityID string, providerLink bool) (map[string]any, s
 	}
 	if encryption := one("encryption", "none"); encryption != "none" {
 		return nil, "", errors.New("unsupported VLESS encryption")
+	}
+	if one("fm", "") != "" || one("ech", "") != "" {
+		return nil, "", errors.New("unsupported VLESS reserve transport options")
 	}
 	security := strings.ToLower(one("security", "none"))
 	if security != "none" && security != "tls" && security != "reality" {
@@ -218,9 +242,14 @@ func reserveTransport(kind, hostname string, query url.Values) (map[string]any, 
 		}
 		padding := firstNonEmpty(one("x_padding_bytes", ""), one("xPaddingBytes", ""), "100-1000")
 		if rawExtra := one("extra", ""); rawExtra != "" {
-			extra := map[string]any{}
-			if json.Unmarshal([]byte(rawExtra), &extra) != nil {
+			extra, err := outbounddefinition.Decode([]byte(rawExtra))
+			if err != nil {
 				return nil, errors.New("VLESS XHTTP reserve extra options are invalid")
+			}
+			for field := range extra {
+				if field != "xPaddingBytes" {
+					return nil, errors.New("unsupported VLESS XHTTP reserve extra options")
+				}
 			}
 			if value, exists := extra["xPaddingBytes"]; exists {
 				padding = fmt.Sprint(value)

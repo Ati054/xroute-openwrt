@@ -33,6 +33,27 @@ func TestRefreshAcceptanceRequiresCommittedSource(t *testing.T) {
 	}
 }
 
+func TestManualRestoreRefreshChecksOnlyCommittedLocalSources(t *testing.T) {
+	sources := []settings.Subscription{{ID: "first", Kind: "manual", InputRef: "first-payload"},
+		{ID: "remote", URL: "https://unused.test/feed", UpdateMode: "manual"}, {ID: "second", Kind: "manual", InputRef: "second-payload"}}
+	selected, err := selectedSources(sources, ManualRefreshSources)
+	if err != nil || len(selected) != 2 || selected[0] != sources[0] || selected[1] != sources[2] {
+		t.Fatalf("restore selected the wrong sources: %v", err)
+	}
+	signature, err := refreshSignature(sources, ManualRefreshSources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources[1].URL = "https://changed.test/feed"
+	if refreshAcceptance(sources, ManualRefreshSources, signature).Status != "applied" {
+		t.Fatal("an unrelated URL held up local recovery")
+	}
+	sources[2].InputRef = "another-payload"
+	if refreshAcceptance(sources, ManualRefreshSources, signature).Status != "pending" {
+		t.Fatal("a worker with stale manual source settings accepted restore")
+	}
+}
+
 func TestRefreshWaitsForStartingDaemonAndMatchingSettings(t *testing.T) {
 	if os.PathSeparator == '\\' {
 		t.Skip("Linux Unix socket test")
@@ -42,7 +63,7 @@ func TestRefreshWaitsForStartingDaemonAndMatchingSettings(t *testing.T) {
 	paths := Paths{RunRoot: t.TempDir()}
 	sources := []settings.Subscription{{ID: "vpnd_ws", URL: "https://example.test/feed", UpdateMode: "manual"}}
 	completed := make(chan error, 1)
-	go func() { completed <- RequestRefresh(ctx, paths, sources, "vpnd_ws") }()
+	go func() { completed <- RequestRefresh(ctx, paths, sources, "vpnd_ws", "") }()
 	time.Sleep(100 * time.Millisecond)
 	requests, stop, err := startReloadServer(ctx, paths)
 	if err != nil {
@@ -66,7 +87,7 @@ func TestRefreshCancellationDoesNotLeaveReplayFile(t *testing.T) {
 	cancel()
 	paths := Paths{RunRoot: t.TempDir()}
 	sources := []settings.Subscription{{ID: "vpnd ws", URL: "https://example.test"}}
-	if RequestRefresh(ctx, paths, sources, "vpnd ws") == nil {
+	if RequestRefresh(ctx, paths, sources, "vpnd ws", "") == nil {
 		t.Fatal("cancelled request accepted")
 	}
 	if entries, err := os.ReadDir(paths.RunRoot); err != nil || len(entries) != 0 {
@@ -89,14 +110,15 @@ func TestRefreshAcknowledgesWhileSubscriptionWorkerIsBusy(t *testing.T) {
 	}
 	defer stop()
 	// No worker consumes either channel until the command has already returned.
-	if err := RequestRefresh(ctx, paths, sources, "vpnd ws"); err != nil {
+	const ticket = "0123456789abcdef0123456789abcdef"
+	if err := RequestRefresh(ctx, paths, sources, "vpnd ws", ticket); err != nil {
 		t.Fatal(err)
 	}
-	if queued := <-control.refresh; queued != "vpnd ws" {
+	if queued := <-control.refresh; queued.source != "vpnd ws" || queued.ticket != ticket || queued.signature == "" {
 		t.Fatal(queued)
 	}
 	for i := 0; i < cap(control.refresh); i++ {
-		control.refresh <- "vpnd ws"
+		control.refresh <- sourceRefreshRequest{source: "vpnd ws"}
 	}
 	signature, _ := refreshSignature(sources, "vpnd ws")
 	if result, _ := control.handle(reloadRequest{operation: "refresh", source: "vpnd ws", signature: signature, ctx: ctx}); result.Status != "error" {

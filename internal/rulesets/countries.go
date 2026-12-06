@@ -121,11 +121,9 @@ func GeoSiteExpressions(rules Rules) []string {
 // fails, the last good copy remains active; unrelated routes are unaffected.
 func BuildSelected(ctx context.Context, packs []string, countries map[string]CountrySelection,
 	previous Snapshot, packFetch Fetch, releaseFetch ReleaseFetch, geoIPFetch Fetch, releaseFallbacks ...ReleaseFetch) (Snapshot, []PackStatus, error) {
-	result, statuses, err := Build(ctx, packs, previous, packFetch)
-	if err != nil {
+	if err := ValidateSelection(packs); err != nil {
 		return Snapshot{}, nil, err
 	}
-	result.Countries = make(map[string]CountryRules)
 	keys := make([]string, 0, len(countries))
 	for country := range countries {
 		if countryGeositeRoot[country] == "" {
@@ -145,6 +143,18 @@ func BuildSelected(ctx context.Context, packs []string, countries map[string]Cou
 	if len(selectedGeoSite) > 0 {
 		geoSiteRules, releaseErr = fetchGeoSiteRules(ctx, selectedGeoSite, append([]ReleaseFetch{releaseFetch}, releaseFallbacks...))
 	}
+	// The Russian aggregate and the Russian GeoSite are both category-ru.
+	// Share the compiled release list when present. A failed release lookup
+	// still allows the per-pack source and its last good copy to be used.
+	var shared map[string]Rules
+	if ru := geoSiteRules["ru"]; ru.Count() != 0 {
+		shared = map[string]Rules{"ru-all": ru}
+	}
+	result, statuses, err := buildPacks(ctx, packs, previous, packFetch, shared)
+	if err != nil {
+		return Snapshot{}, nil, err
+	}
+	result.Countries = make(map[string]CountryRules)
 	for _, country := range keys {
 		requested := countries[country]
 		old := previous.Countries[country]

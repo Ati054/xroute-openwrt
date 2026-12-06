@@ -3,7 +3,6 @@ package capture
 import (
 	"errors"
 	"fmt"
-	"net/netip"
 	"strings"
 )
 
@@ -11,6 +10,7 @@ import (
 // fallback cannot be reproduced without a live core and therefore stays closed.
 type EmergencyPolicy struct {
 	SourceCIDRs []string
+	SourceMACs  []string `json:",omitempty"`
 	AllowWAN    bool
 }
 
@@ -23,7 +23,7 @@ func RenderEmergency(iface string, port int, policy Policy, policies []Emergency
 	ordered := make([]EmergencyPolicy, 0, len(policies))
 	var common *EmergencyPolicy
 	for _, p := range policies {
-		if len(p.SourceCIDRs) == 0 {
+		if len(p.SourceCIDRs)+len(p.SourceMACs) == 0 {
 			if common != nil {
 				return "", errors.New("multiple emergency default policies")
 			}
@@ -34,15 +34,11 @@ func RenderEmergency(iface string, port int, policy Policy, policies []Emergency
 		if len(p.SourceCIDRs) > 256 {
 			return "", errors.New("too many emergency source prefixes")
 		}
-		copy := EmergencyPolicy{AllowWAN: p.AllowWAN}
-		for _, value := range p.SourceCIDRs {
-			prefix, err := netip.ParsePrefix(value)
-			if err != nil || prefix.Addr().Is4In6() {
-				return "", errors.New("invalid emergency source prefix")
-			}
-			copy.SourceCIDRs = append(copy.SourceCIDRs, prefix.Masked().String())
+		scope, err := normalizeScope(SourceScope{SourceCIDRs: p.SourceCIDRs, SourceMACs: p.SourceMACs}, policy.IPv6Mode)
+		if err != nil {
+			return "", err
 		}
-		ordered = append(ordered, copy)
+		ordered = append(ordered, EmergencyPolicy{SourceCIDRs: scope.SourceCIDRs, SourceMACs: scope.SourceMACs, AllowWAN: p.AllowWAN})
 	}
 	// No common policy means fail closed for every unmatched source.
 	if common == nil {
@@ -52,46 +48,22 @@ func RenderEmergency(iface string, port int, policy Policy, policies []Emergency
 	return render(iface, port, 0, policy, ordered)
 }
 
-func emergencySource(iface, family string, p EmergencyPolicy) (string, bool) {
-	match := fmt.Sprintf("\t\tiifname %q", iface)
-	if len(p.SourceCIDRs) == 0 {
-		return match, true
-	}
-	values := []string{}
-	for _, value := range p.SourceCIDRs {
-		if strings.Contains(value, ":") == (family == "ip6") {
-			values = append(values, value)
-		}
-	}
-	if len(values) == 0 {
-		return "", false
-	}
-	return match + fmt.Sprintf(" %s saddr { %s }", family, strings.Join(values, ", ")), true
-}
-
 func emergencyDNSGuard(b *strings.Builder, iface, family string, policies []EmergencyPolicy) {
 	for _, p := range policies {
-		match, ok := emergencySource(iface, family, p)
-		if !ok {
-			continue
-		}
+		scope := SourceScope{SourceCIDRs: p.SourceCIDRs, SourceMACs: p.SourceMACs}
 		action := "counter drop"
 		if p.AllowWAN {
 			action = "return"
 		}
-		fmt.Fprintf(b, "%s meta l4proto { tcp, udp } th dport 53 %s\n", match, action)
+		for _, match := range scope.matches(iface, family) {
+			fmt.Fprintf(b, "%s meta l4proto { tcp, udp } th dport 53 %s\n", match, action)
+		}
 	}
 }
 
 func emergencyRules(b *strings.Builder, iface, family string, policies []EmergencyPolicy, dns bool, localOnly bool) {
 	for _, p := range policies {
-		match, ok := emergencySource(iface, family, p)
-		if !ok {
-			continue
-		}
-		if localOnly {
-			match += " fib daddr type local"
-		}
+		scope := SourceScope{SourceCIDRs: p.SourceCIDRs, SourceMACs: p.SourceMACs}
 		action := "counter drop"
 		if p.AllowWAN {
 			action = "return"
@@ -101,9 +73,17 @@ func emergencyRules(b *strings.Builder, iface, family string, policies []Emergen
 			if p.AllowWAN {
 				action = "redirect to :53"
 			}
-			fmt.Fprintf(b, "%s meta l4proto { tcp, udp } th dport 53 %s\n", match, action)
-		} else {
-			fmt.Fprintf(b, "%s meta l4proto { tcp, udp } %s\n", match, action)
+		}
+		for _, match := range scope.matches(iface, family) {
+			if localOnly {
+				match += " fib daddr type local"
+			}
+			if dns {
+				match += " meta l4proto { tcp, udp } th dport 53"
+			} else {
+				match += " meta l4proto { tcp, udp }"
+			}
+			fmt.Fprintf(b, "%s %s\n", match, action)
 		}
 	}
 }

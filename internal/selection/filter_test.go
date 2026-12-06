@@ -39,6 +39,23 @@ func TestFilterPreservesSubscriptionOrderAndUpdatesMembership(t *testing.T) {
 	}
 }
 
+func TestFilterSelectsNativeTunnelProtocolsAndXDriveTransport(t *testing.T) {
+	nodes := []catalog.Node{
+		{ID: "plain", Protocol: "vless", Transport: "tcp"},
+		{ID: "drive", Protocol: "vless", Transport: "xdrive"},
+		{ID: "wg", Protocol: "wireguard"},
+		{ID: "masque", Protocol: "masque"},
+	}
+	for key, wanted := range map[string][]string{
+		"vless": {"plain", "drive"}, "xdrive": {"drive"}, "wireguard": {"wg"}, "masque": {"masque"},
+	} {
+		got, _, err := Candidates(nodes, []string{"all:*"}, Filter{Protocols: []string{key}})
+		if err != nil || !reflect.DeepEqual(got, wanted) {
+			t.Errorf("%s filter = %v, %v, want %v", key, got, err, wanted)
+		}
+	}
+}
+
 func TestFilterQuotedNamesSharedWithLuCI(t *testing.T) {
 	body, err := os.ReadFile("testdata/name_filters.json")
 	if err != nil {
@@ -131,13 +148,16 @@ func TestFilterCommaAlternativesAndExclusionPrecedence(t *testing.T) {
 
 func TestPublicInventoryHasNoSecretsAndPreservesFeedOrder(t *testing.T) {
 	nodes := []catalog.Node{
-		{ID: "z", SelectionIdentity: "0123456789abcdef01234567", Country: "CA", City: "Toronto", ProviderID: "source", Label: "last alphabetically", Server: "private.example", Settings: map[string]any{"secret": "hidden"}, Credentials: map[string]string{"password": "secret"}},
+		{ID: "z", SelectionIdentity: "0123456789abcdef01234567", Country: "CA", City: "Toronto", ProviderID: "source", Label: "last alphabetically", Server: "private.example", Protocol: "vless", Transport: "xdrive", Settings: map[string]any{"secret": "hidden"}, Credentials: map[string]string{"password": "secret"}},
 		{ID: "a", SelectionIdentity: "abcdef0123456789abcdef01", Country: "CA", City: "Montreal", ProviderID: "source", Label: "first alphabetically"},
 		{ID: "unknown", SelectionIdentity: "fedcba0123456789abcdef01", ProviderID: "source", Label: "unknown geography"},
 	}
 	inventory := PublicInventory(nodes)
 	if inventory.Nodes[0].ID != "z" || inventory.Nodes[1].ID != "a" || len(inventory.Nodes) != 3 {
 		t.Fatal("inventory reordered or lost unknown geography")
+	}
+	if inventory.Nodes[0].Transport != "xdrive" || inventory.Nodes[0].Protocol != "vless" {
+		t.Fatal("inventory lost the native transport or changed the protocol")
 	}
 	body, err := json.Marshal(inventory)
 	if err != nil {

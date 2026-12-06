@@ -7,7 +7,7 @@ import "testing"
 // or changing the network interface configuration first.
 func TestExplicitWANDNSFindsPeerResolversWhenSystemPeerDNSIsDisabled(t *testing.T) {
 	body := []byte(`{"interface":[{"interface":"wan","up":true,"proto":"dhcp","l3_device":"eth1","dns-server":[],"route":[{"target":"0.0.0.0","mask":0,"nexthop":"192.0.2.1"}],"inactive":{"dns-server":["192.0.2.53","192.0.2.54"]}}]}`)
-	servers, err := parseWANDNS(body, nil)
+	servers, err := parseWANDNS(body, nil, nil)
 	if err != nil || len(servers) != 2 {
 		t.Fatalf("DHCP resolvers disappeared with system peerdns disabled: %v, %v", servers, err)
 	}
@@ -32,7 +32,7 @@ func TestWANInactivePeerDNSPreservesActiveServersAndUplinkRequirements(t *testin
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			servers, err := parseWANDNS([]byte(tc.body), nil)
+			servers, err := parseWANDNS([]byte(tc.body), nil, nil)
 			if tc.want == "" {
 				if err == nil || len(servers) != 0 {
 					t.Fatalf("unusable WAN accepted: %+v, %v", servers, err)

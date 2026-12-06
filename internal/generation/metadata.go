@@ -54,6 +54,11 @@ func (s Store) PublishMetadata(id string, nodes []catalog.Node) error {
 	if s.MetadataRoot == "" {
 		return errors.New("RAM metadata directory is required")
 	}
+	mutation, err := s.lockLegacyMutation(false)
+	if err != nil {
+		return err
+	}
+	defer mutation.Close()
 	if _, err := s.LoadMetadata(id); err != nil {
 		return err
 	}

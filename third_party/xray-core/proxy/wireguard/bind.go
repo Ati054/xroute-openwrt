@@ -1,11 +1,13 @@
 package wireguard
 
 import (
+	"bytes"
 	"context"
 	goerrors "errors"
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
@@ -13,18 +15,53 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/device"
 )
 
 type bind struct {
-	ctx         context.Context
-	resolveFunc func(ctx context.Context, host string) (net.IP, error)
-	listenFunc  func(ctx context.Context) (net.PacketConn, error)
-	downFunc    func() error
-	reserved    []byte
+	ctx           context.Context
+	resolveFunc   func(ctx context.Context, host string) (net.IP, error)
+	resolveDirect func(ctx context.Context, host string) ([]net.IP, error)
+	listenFunc    func(ctx context.Context) (net.PacketConn, error)
+	downFunc      func() error
+	reserved      []byte
 
 	net.PacketConn
-	closeCh chan struct{}
-	mu      sync.Mutex
+	closeCh          chan struct{}
+	directCandidates []netip.AddrPort
+	mu               sync.Mutex
+}
+
+type retryEndpoint struct {
+	conn.StdNetEndpoint
+	candidates []netip.AddrPort
+	selected   int
+	attempts   int // selected and attempts are guarded by the bind's mutex
+}
+
+func endpointFor(addr netip.AddrPort, candidates []netip.AddrPort) conn.Endpoint {
+	base := conn.StdNetEndpoint{AddrPort: addr}
+	if index := slices.Index(candidates, addr); len(candidates) > 1 && index >= 0 {
+		return &retryEndpoint{StdNetEndpoint: base, candidates: candidates, selected: index}
+	}
+	return &base
+}
+
+func (ep *retryEndpoint) destination(packet []byte) netip.AddrPort {
+	if len(packet) != device.MessageInitiationSize || packet[0] != device.MessageInitiationType {
+		return ep.AddrPort
+	}
+	// WireGuard only adds a nonzero MAC2 after accepting a cookie. Give that
+	// address one retry to finish the challenge. With no cookie, try the next
+	// address on the first retransmission, before tunnel DNS times out.
+	var emptyMAC2 [16]byte
+	responseToCookie := !bytes.Equal(packet[len(packet)-len(emptyMAC2):], emptyMAC2[:])
+	if ep.attempts == 2 || ep.attempts == 1 && !responseToCookie {
+		ep.selected = (ep.selected + 1) % len(ep.candidates)
+		ep.attempts = 0
+	}
+	ep.attempts++
+	return ep.candidates[ep.selected]
 }
 
 func (b *bind) SetCtx(ctx context.Context) {
@@ -46,6 +83,7 @@ func (b *bind) Open(port uint16) (fns []conn.ReceiveFunc, actualPort uint16, err
 		return nil, 0, err
 	}
 	b.PacketConn = c
+	candidates := b.directCandidates
 	ch := make(chan struct{})
 	b.closeCh = ch
 
@@ -76,7 +114,8 @@ func (b *bind) Open(port uint16) (fns []conn.ReceiveFunc, actualPort uint16, err
 					bufs[0][3] = 0
 				}
 				sizes[0] = n
-				eps[0] = &conn.StdNetEndpoint{AddrPort: addr.(*net.UDPAddr).AddrPort()}
+				peer := addr.(*net.UDPAddr).AddrPort()
+				eps[0] = endpointFor(netip.AddrPortFrom(peer.Addr().Unmap(), peer.Port()), candidates)
 				return 1, nil
 			}
 		},
@@ -108,12 +147,23 @@ func (b *bind) Send(bufs [][]byte, ep conn.Endpoint) (err error) {
 	}
 
 	for i := range bufs {
+		var target netip.AddrPort
+		switch candidate := ep.(type) {
+		case *retryEndpoint:
+			b.mu.Lock()
+			target = candidate.destination(bufs[i])
+			b.mu.Unlock()
+		case *conn.StdNetEndpoint:
+			target = candidate.AddrPort
+		default:
+			return syscall.EINVAL
+		}
 		if len(bufs[i]) > 3 && len(b.reserved) == 3 {
 			bufs[i][1] = b.reserved[0]
 			bufs[i][2] = b.reserved[1]
 			bufs[i][3] = b.reserved[2]
 		}
-		_, err = c.WriteTo(bufs[i], net.UDPAddrFromAddrPort(ep.(*conn.StdNetEndpoint).AddrPort))
+		_, err = c.WriteTo(bufs[i], net.UDPAddrFromAddrPort(target))
 		if err != nil {
 			errors.LogErrorInner(context.Background(), err, "bind send err")
 			break
@@ -147,6 +197,30 @@ func (b *bind) ParseEndpoint(s string) (conn.Endpoint, error) {
 	b.mu.Lock()
 	ctx := b.ctx
 	b.mu.Unlock()
+	if b.resolveDirect != nil {
+		ips, err := b.resolveDirect(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		candidates := make([]netip.AddrPort, 0, len(ips))
+		for _, ip := range ips {
+			addr, ok := netip.AddrFromSlice(ip)
+			if !ok {
+				continue
+			}
+			candidate := netip.AddrPortFrom(addr.Unmap(), uint16(port))
+			if !slices.Contains(candidates, candidate) {
+				candidates = append(candidates, candidate)
+			}
+		}
+		if len(candidates) == 0 {
+			return nil, errors.New("no usable WireGuard peer address")
+		}
+		b.mu.Lock()
+		b.directCandidates = candidates
+		b.mu.Unlock()
+		return endpointFor(candidates[0], candidates), nil
+	}
 	ip, err := b.resolveFunc(ctx, host)
 	if err != nil {
 		return nil, err

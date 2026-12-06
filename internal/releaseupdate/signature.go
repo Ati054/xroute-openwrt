@@ -67,3 +67,9 @@ func VerifyFiles(manifest, signature string) error {
 }
 
 func SigningPublicKeyHex() string { return signingPublicKeyHex }
+
+// VerifyDetachedData verifies project-signed data. Its caller validates the
+// payload's schema and size before using any of its contents.
+func VerifyDetachedData(body, signature []byte) bool {
+	return ed25519.Verify(signingPublicKey(), body, signature)
+}

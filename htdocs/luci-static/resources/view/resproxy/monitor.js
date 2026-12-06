@@ -1,7 +1,6 @@
 'use strict';
 'require baseclass';
 'require form';
-'require uci';
 
 
 function interval(section, key, title, fallback, minimum, maximum) {
@@ -14,6 +13,7 @@ function interval(section, key, title, fallback, minimum, maximum) {
 
 return baseclass.extend({
 	addTo: function(map) {
+		var uci=map.data;
 		var section = map.section(form.NamedSection, 'main', 'main', _('Route monitoring'));
 		section.addremove = false;
         interval(section,'active_liveness_seconds',_('Availability, s'),3,2,30);
@@ -33,6 +33,7 @@ return baseclass.extend({
 		section.renderContents = function() {
 			var node = render.apply(this, arguments);
 			node.classList.add('sbg-shared-settings', 'sbg-route-monitor');
+			node.querySelector('.cbi-section-node').id = 'cbi-resproxy-route-monitor';
 			return node;
 		};
 		return section;

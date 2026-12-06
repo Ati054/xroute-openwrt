@@ -3,8 +3,7 @@ package xdrive
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
-	"strings"
+	"encoding/json"
 	"sync"
 	"sync/atomic"
 
@@ -44,16 +43,16 @@ func newStorage(streamSettings *internet.MemoryStreamConfig) (Storage, error) {
 	case "local":
 		return newLocalStorage(config.RemoteFolder)
 	case "google-drive", "Google Drive":
-		return sharedStorage(streamSettings, config, func() (Storage, error) {
-			return newDriveStorage(streamSettings, config)
+		return sharedStorage(streamSettings, config, func(lifetime context.Context) (Storage, error) {
+			return newDriveStorage(lifetime, streamSettings, config)
 		})
 	case "template":
-		return sharedStorage(streamSettings, config, func() (Storage, error) {
-			return newTemplateStorage(streamSettings, config)
+		return sharedStorage(streamSettings, config, func(lifetime context.Context) (Storage, error) {
+			return newTemplateStorage(lifetime, streamSettings, config)
 		})
 	case "s3":
-		return sharedStorage(streamSettings, config, func() (Storage, error) {
-			return newS3Storage(streamSettings, config)
+		return sharedStorage(streamSettings, config, func(lifetime context.Context) (Storage, error) {
+			return newS3Storage(lifetime, streamSettings, config)
 		})
 	default:
 		return nil, errors.New("unsupported service: ", config.Service)
@@ -77,49 +76,96 @@ func sessionStorage(storage Storage) Storage {
 
 var (
 	sharedMu sync.Mutex
-	shared   = make(map[string]Storage)
+	shared   = make(map[storageKey]cachedStorage)
 )
 
-func shareKey(streamSettings *internet.MemoryStreamConfig, config *Config) string {
-	parts := []string{config.Service, config.RemoteFolder}
-	if config.S3 != nil {
-		parts = append(parts, config.S3.Endpoint, s3Region(config.S3.Region), config.S3.Bucket)
-		if config.S3.PathStyle {
-			parts = append(parts, "path-style")
-		} else {
-			parts = append(parts, "virtual-hosted-style")
-		}
-	}
-	parts = append(parts, config.Secrets...)
+type cachedStorage struct {
+	root   Storage
+	cancel context.CancelFunc
+}
+
+type storageKey struct {
+	settings [32]byte
+	scope    *internet.MemoryStreamConfig
+}
+
+func shareKey(streamSettings *internet.MemoryStreamConfig, config *Config) (storageKey, error) {
+	// A service client captures TLS, carrier sockets and fronting at creation.
+	// Account equality alone must never reuse a client for a different path.
+	input := struct {
+		Service      *Config
+		SecurityType string
+		Security     any
+		Socket       *internet.SocketConfig
+		QUIC         *internet.QuicParams
+		Fronting     string
+	}{Service: config}
+	var key storageKey
 	if streamSettings != nil {
-		parts = append(parts, streamSettings.SecurityType)
+		input.SecurityType = streamSettings.SecurityType
+		input.Security = streamSettings.SecuritySettings
+		input.Socket = streamSettings.SocketSettings
+		input.QUIC = streamSettings.QuicParams
 		if streamSettings.Destination != nil {
-			parts = append(parts, streamSettings.Destination.NetAddr())
+			input.Fronting = streamSettings.Destination.NetAddr()
+		}
+		if streamSettings.FinalMask != nil || input.Socket != nil && input.Socket.DialerProxy != "" {
+			// Mask instances and exact outbound tags belong to the compiled
+			// stream, even if another core uses an identical tag string.
+			key.scope = streamSettings
 		}
 	}
-	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
-	return hex.EncodeToString(sum[:])
+	body, err := json.Marshal(input)
+	if err != nil {
+		return storageKey{}, errors.New("invalid XDRIVE client identity")
+	}
+	key.settings = sha256.Sum256(body)
+	return key, nil
 }
 
 func resetSharedStorage() {
 	sharedMu.Lock()
-	shared = make(map[string]Storage)
+	for _, entry := range shared {
+		entry.cancel()
+	}
+	shared = make(map[storageKey]cachedStorage)
 	sharedMu.Unlock()
 }
 
-func sharedStorage(streamSettings *internet.MemoryStreamConfig, config *Config, build func() (Storage, error)) (Storage, error) {
-	key := shareKey(streamSettings, config)
+func sharedStorage(streamSettings *internet.MemoryStreamConfig, config *Config, build func(context.Context) (Storage, error)) (Storage, error) {
+	key, err := shareKey(streamSettings, config)
+	if err != nil {
+		return nil, err
+	}
+	if key.scope != nil {
+		streamSettings.RegisterDialerCleanup(key, func() {
+			sharedMu.Lock()
+			entry, present := shared[key]
+			delete(shared, key)
+			sharedMu.Unlock()
+			if present {
+				entry.cancel()
+				entry.root.Close()
+			}
+		})
+	}
 
 	sharedMu.Lock()
 	defer sharedMu.Unlock()
 
-	if storage, ok := shared[key]; ok {
-		return storage, nil
+	if entry, ok := shared[key]; ok {
+		return entry.root, nil
 	}
-	storage, err := build()
+	lifetime := context.Background()
+	cancel := context.CancelFunc(func() {})
+	if key.scope != nil {
+		lifetime, cancel = context.WithCancel(lifetime)
+	}
+	storage, err := build(lifetime)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
-	shared[key] = storage
+	shared[key] = cachedStorage{root: storage, cancel: cancel}
 	return storage, nil
 }

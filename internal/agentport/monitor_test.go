@@ -69,6 +69,15 @@ func TestMonitorPublishesCompactViewsAndRevokesStartupWAN(t *testing.T) {
 	if node.Order == nil || *node.Order != 1 || node.PeriodStats["today"].Samples != 17 || node.CurrentMedianMS == nil || *node.CurrentMedianMS != 300 || node.Label != "<img src=x>" {
 		t.Fatal(node)
 	}
+	item.RuntimeSelected = "a"
+	item.AvailabilityOK = map[string]bool{"a": true}
+	item.ProbeLimits.LivenessSeconds = 40
+	card := runtimeSnapshot(state, now)
+	selected := card.Policies["resproxy-main"].Node
+	if card.DisplayLeaseSeconds != 45 || selected == nil || selected.Label != node.Label ||
+		!selected.Available || selected.LatestDelayMS == nil || *selected.LatestDelayMS != delay || selected.LatestQualityAt != float64(now.Unix()) {
+		t.Fatalf("compact route state lost the selected node: %+v", selected)
+	}
 	before := len(item.HistoryDays["a"])
 	if err := InvalidateRuntimeHealth(root); err != nil {
 		t.Fatal(err)

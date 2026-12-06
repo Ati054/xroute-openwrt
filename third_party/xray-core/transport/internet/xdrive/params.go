@@ -1,6 +1,10 @@
 package xdrive
 
-import "time"
+import (
+	"context"
+	"sync/atomic"
+	"time"
+)
 
 const (
 	defaultSegmentBytes    = 512 * 1024
@@ -18,6 +22,7 @@ const (
 
 type params struct {
 	segmentBytes    int
+	receiveBytes    int
 	flushInterval   time.Duration
 	minPollInterval time.Duration
 	maxPollInterval time.Duration
@@ -25,6 +30,44 @@ type params struct {
 	holeTimeout     time.Duration
 	sessionTTL      time.Duration
 	concurrency     int
+}
+
+var clientMemoryBudget atomic.Int64
+
+// SetClientMemoryBudget applies the router's XDRIVE envelope. It limits
+// outbound tuning only, leaving standalone Xray server settings intact.
+func SetClientMemoryBudget(bytes int64) {
+	clientMemoryBudget.Store(bytes)
+}
+
+func (p params) forClient() params {
+	budget := clientMemoryBudget.Load()
+	if budget > 0 {
+		// Leave room for traffic queues in both directions and completed
+		// reads waiting to be delivered. Preserve the standard peer MTU.
+		capBytes := min(int64(maxSegmentBytes), max(int64(defaultSegmentBytes), budget/32))
+		p.segmentBytes = min(p.segmentBytes, int(capBytes))
+		p.receiveBytes = int(capBytes)
+		p.concurrency = min(p.concurrency, max(2, int(budget/(8*capBytes))))
+	}
+	return p
+}
+
+func (p params) receiveLimit() int {
+	if p.receiveBytes > 0 {
+		return p.receiveBytes
+	}
+	return maxSegmentBytes
+}
+
+// maxBodyKey lets a caller impose a tighter response limit for payloads.
+type maxBodyKey struct{}
+
+func responseLimit(ctx context.Context, limit int64) int64 {
+	if size, ok := ctx.Value(maxBodyKey{}).(int64); ok && size > 0 {
+		return min(limit, size)
+	}
+	return limit
 }
 
 func millis(value uint32, fallback time.Duration) time.Duration {
@@ -45,7 +88,7 @@ func capped(value uint32, fallback, limit int) int {
 	if value == 0 {
 		return fallback
 	}
-	if int(value) > limit {
+	if uint64(value) > uint64(limit) {
 		return limit
 	}
 	return int(value)

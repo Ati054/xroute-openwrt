@@ -16,13 +16,15 @@ import (
 	"time"
 
 	"github.com/Ati054/xroute-openwrt/internal/catalog"
+	"github.com/Ati054/xroute-openwrt/internal/connectioncatalog"
 )
 
 const maxGenerationBytes = 16 << 20
 
 type Store struct {
-	Root         string
-	MetadataRoot string
+	Root                string
+	MetadataRoot        string
+	ConnectionOpenCache *connectioncatalog.OpenCache
 }
 
 // Stage writes a complete, content-addressed generation. The public catalog
@@ -90,11 +92,72 @@ func (s Store) Stage(nodes []catalog.Node) (string, error) {
 // Publish atomically changes the small pointer only after a complete staged
 // generation has been verified. It does not itself switch Xray.
 func (s Store) Publish(id string) error {
+	return s.publish(id, syncDirectory)
+}
+
+// ConfirmPublished retries directory durability for the current catalog.
+// A later writer may have published another catalog since the first rename.
+// Verify the pointer under the same lock as writers and never rename here.
+func (s Store) ConfirmPublished(id string) error {
+	mutation, err := s.lockLegacyMutation(false)
+	if err != nil {
+		return err
+	}
+	defer mutation.Close()
+	current, err := s.currentID()
+	if err != nil {
+		return err
+	}
+	if current != id {
+		return ErrStateConflict
+	}
+	if err := syncStateDirectory(mutation.root); err != nil {
+		return &PublicationError{GenerationID: id, Visible: true, Err: err}
+	}
+	return nil
+}
+
+// PublicationError means the pointer rename succeeded but final publication
+// could not be made durable. An error after rename is not evidence that the
+// previous catalog is still current. Callers must keep the live route aligned
+// with the visible catalog and retain rollback resources until reconciliation.
+type PublicationError struct {
+	GenerationID string
+	Visible      bool
+	Err          error
+}
+
+func (e *PublicationError) Error() string {
+	return "catalog publication durability is uncertain: " + e.Err.Error()
+}
+func (e *PublicationError) Unwrap() error { return e.Err }
+
+func PublicationChanged(err error) bool {
+	var publication *PublicationError
+	return errors.As(err, &publication)
+}
+
+func (s Store) publicationError(id string, cause error) error {
+	actual, err := s.currentID()
+	return &PublicationError{GenerationID: id, Visible: err == nil && actual == id, Err: cause}
+}
+
+func (s Store) publish(id string, syncRoot func(string) error) error {
+	mutation, err := s.lockLegacyMutation(false)
+	if err != nil {
+		return err
+	}
+	defer mutation.Close()
 	if _, err := s.LoadMetadata(id); err != nil {
 		return err
 	}
 	// Rechecking an identical subscription must not rewrite a flash pointer.
 	if current, err := s.currentID(); err == nil && current == id {
+		// Retry a previously failed directory sync without rewriting flash. A
+		// readback alone confirms visibility, never persistence across power loss.
+		if err := syncRoot(s.Root); err != nil {
+			return s.publicationError(id, err)
+		}
 		return nil
 	}
 	pointer, err := s.publicationPointer(id)
@@ -131,10 +194,13 @@ func (s Store) Publish(id string) error {
 	}
 	if pointer == "CURRENT" {
 		if err := os.Remove(filepath.Join(s.Root, indexedPointer)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+			return s.publicationError(id, err)
 		}
 	}
-	return syncDirectory(s.Root)
+	if err := syncRoot(s.Root); err != nil {
+		return s.publicationError(id, err)
+	}
+	return nil
 }
 
 func (s Store) Current() (string, []catalog.Node, error) {
@@ -152,6 +218,11 @@ func (s Store) Current() (string, []catalog.Node, error) {
 // ClearCurrent removes only the published pointer. Complete generations stay
 // on disk for bounded rollback pruning, but no node remains active.
 func (s Store) ClearCurrent() error {
+	mutation, err := s.lockLegacyMutation(false)
+	if err != nil {
+		return err
+	}
+	defer mutation.Close()
 	if err := os.Remove(filepath.Join(s.Root, indexedPointer)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -226,6 +297,14 @@ func (s Store) Prune(keep int) error {
 	if keep < 2 {
 		return errors.New("at least two generations must be retained")
 	}
+	mutation, err := s.lockLegacyMutation(false)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer mutation.Close()
 	if err := s.pruneIndexed(keep); err != nil {
 		return err
 	}

@@ -17,7 +17,7 @@ func TestCountryCatalogAndSelections(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if counts["ru"] != 10 || counts["cn"] != 30 || counts["ir"] != 16 {
+	if counts["ru"] != 10 || counts["cn"] != 31 || counts["ir"] != 16 {
 		t.Fatal(counts)
 	}
 	if ValidateSelection([]string{"not-a-pack"}) == nil {

@@ -28,12 +28,19 @@ const maxDynamicOutboundsPerSelector = 10
 
 type Manager struct {
 	// Capture before a transaction; its callback is used only after readback.
-	RouteObserver   func() func(string, string)
-	Binary          string
-	Server          string
-	LivenessSOCKS   string
-	TempDir         string
-	Run             CommandRunner
+	RouteObserver func() func(string, string)
+	Binary        string
+	Server        string
+	LivenessSOCKS string
+	TempDir       string
+	Run           CommandRunner
+	CoreScope     CoreScopeProvider
+	// OwnedPolicy binds the route and its WAN auxiliary to the same
+	// committed settings generation. Probe selectors return a zero binding.
+	OwnedPolicy func(string) OwnedPolicyBinding
+	// LegacyScope captures command identity without enabling owned selectors.
+	// It lets deferred legacy cleanup stay bound to the original core.
+	LegacyScope     CoreScopeProvider
 	mu              sync.Mutex
 	PrepareOutbound func(context.Context, map[string]any) error
 	ReleaseOutbound func(string)
@@ -43,6 +50,18 @@ type SwitchResult struct {
 	SelectedTag string
 	PreviousTag string
 	Changed     bool
+	Publication SwitchPublication
+	Retirement  RetirementIntent
+}
+
+// SwitchPublication retains both paths until the caller's durable transaction
+// completes. Rollback uses the originally captured core, not a mutable runner.
+type SwitchPublication interface {
+	Commit() error
+	Rollback() error
+	// CoreExited closes only after the captured core actually exits. An API
+	// identity change or admission withdrawal is not an exit receipt.
+	CoreExited() <-chan struct{}
 }
 
 func NewManager(binary, server, tempDir string) *Manager {
@@ -57,6 +76,32 @@ func runCommand(ctx context.Context, binary string, args ...string) ([]byte, err
 // readback. The caller retires PreviousTag only after committing its generation.
 // Existing streams can continue using the old handler.
 func (m *Manager) Switch(ctx context.Context, selector, nodeID string, definition json.RawMessage) (SwitchResult, error) {
+	result, err := m.BeginSwitch(ctx, selector, nodeID, definition)
+	if err != nil {
+		if result.Publication != nil {
+			err = errors.Join(err, result.Publication.Rollback())
+		}
+		return result, err
+	}
+	if result.Publication != nil {
+		err = result.Publication.Commit()
+	}
+	return result, err
+}
+
+// BeginSwitch leaves a confirmed owned selection provisional until the refresh
+// coordinator publishes its catalog. Immediate health changes use Switch.
+func (m *Manager) BeginSwitch(ctx context.Context, selector, nodeID string, definition json.RawMessage) (SwitchResult, error) {
+	if m.CoreScope != nil {
+		return m.beginOwnedSwitch(ctx, selector, nodeID, definition)
+	}
+	if m.LegacyScope != nil {
+		return m.switchCapturedLegacy(ctx, selector, nodeID, definition)
+	}
+	return m.switchLegacy(ctx, selector, nodeID, definition)
+}
+
+func (m *Manager) switchLegacy(ctx context.Context, selector, nodeID string, definition json.RawMessage) (SwitchResult, error) {
 	MutationMu.Lock()
 	defer MutationMu.Unlock()
 	m.mu.Lock()
@@ -140,6 +185,9 @@ func (m *Manager) Switch(ctx context.Context, selector, nodeID string, definitio
 
 // Retire unregisters a handler after its replacement has been committed.
 func (m *Manager) Retire(ctx context.Context, selector, tag string) error {
+	if m.CoreScope != nil {
+		return m.retireOwned(ctx, selector, tag)
+	}
 	MutationMu.Lock()
 	defer MutationMu.Unlock()
 	m.mu.Lock()
@@ -231,6 +279,15 @@ func (m *Manager) inventory(ctx context.Context) (map[string]bool, error) {
 
 // Current reports the actual Xray override, rather than a cached intention.
 func (m *Manager) Current(ctx context.Context, selector string) (string, error) {
+	if m.CoreScope != nil {
+		scope, err := m.CoreScope()
+		if err != nil {
+			return "", err
+		}
+		request, cancel := scope.RequestContext(ctx)
+		defer cancel()
+		return scope.Paths.Current(request, selector)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.current(ctx, selector)
@@ -251,6 +308,9 @@ func (m *Manager) CheckAPI(ctx context.Context) error {
 // Restore selects an already-present handler after a later persistence failure.
 // It never removes the newly added handler; cleanup is a separate operation.
 func (m *Manager) Restore(ctx context.Context, selector, tag string) error {
+	if m.CoreScope != nil {
+		return m.restoreOwned(ctx, selector, tag)
+	}
 	MutationMu.Lock()
 	defer MutationMu.Unlock()
 	m.mu.Lock()
@@ -324,11 +384,26 @@ func (m *Manager) restoreIfPossible(ctx context.Context, selector, previous, att
 }
 
 func (m *Manager) add(ctx context.Context, outbound map[string]any) error {
-	body, err := json.Marshal(map[string]any{"outbounds": []any{outbound}})
+	err := m.addHandler(ctx, "ado", "outbounds", outbound)
+	if err != nil {
+		tag, ok := outbound["tag"].(string)
+		if !ok || tag == "" {
+			return errors.New("Xray rejected dynamic outbound")
+		}
+		loaded, inventoryErr := m.loaded(ctx, tag)
+		if inventoryErr != nil || !loaded {
+			return errors.New("Xray rejected dynamic outbound")
+		}
+	}
+	return nil
+}
+
+func (m *Manager) addHandler(ctx context.Context, action, field string, definition map[string]any) error {
+	body, err := json.Marshal(map[string]any{field: []any{definition}})
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(m.TempDir, "resproxyd-outbound-*.json")
+	file, err := os.CreateTemp(m.TempDir, "resproxyd-handler-*.json")
 	if err != nil {
 		return err
 	}
@@ -345,18 +420,8 @@ func (m *Manager) add(ctx context.Context, outbound map[string]any) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	_, err = m.command(ctx, "ado", "--server="+m.Server, path)
-	if err != nil {
-		tag, ok := outbound["tag"].(string)
-		if !ok || tag == "" {
-			return errors.New("Xray rejected dynamic outbound")
-		}
-		loaded, inventoryErr := m.loaded(ctx, tag)
-		if inventoryErr != nil || !loaded {
-			return errors.New("Xray rejected dynamic outbound")
-		}
-	}
-	return nil
+	_, err = m.command(ctx, action, "--server="+m.Server, path)
+	return err
 }
 
 func (m *Manager) command(ctx context.Context, action string, args ...string) ([]byte, error) {

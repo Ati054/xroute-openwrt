@@ -23,6 +23,9 @@ func startupRoutesConfirmed(body []byte, config settings.Config) bool {
 		return false
 	}
 	for _, policy := range config.Policies {
+		if policy.EgressPool {
+			continue // An unused or unavailable auxiliary exit cannot hold LAN startup.
+		}
 		item, ok := state["resproxy-"+policy.ID]
 		if !ok || !item.RuntimeConfirmed || item.Selected == "" || item.Selected != item.RuntimeSelected || (policy.WANFallback && item.Selected == "block" && !item.WANFallbackActive) {
 			return false

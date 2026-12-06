@@ -8,6 +8,8 @@ import (
 // Serialize interface recovery with Apply. A failed/unacknowledged UCI edit
 // must not be reintroduced by a later netifd event or periodic VPN check.
 func (c *subscriptionControl) restoreAcknowledgedCapture(ctx context.Context) error {
+	c.applyMu.Lock()
+	defer c.applyMu.Unlock()
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if err := ctx.Err(); err != nil {

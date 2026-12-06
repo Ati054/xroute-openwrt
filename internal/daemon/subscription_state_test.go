@@ -1,11 +1,32 @@
 package daemon
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Ati054/xroute-openwrt/internal/settings"
 )
+
+func TestManualInputReplacementResetsOnlyItsSourceState(t *testing.T) {
+	manual := settings.Subscription{ID: "manual", Kind: "manual", InputRef: strings.Repeat("a", 64), UpdateMode: "manual"}
+	remote := settings.Subscription{ID: "remote", URL: "https://example.test/feed", UpdateMode: "automatic"}
+	state := newSubscriptionRefreshState([]settings.Subscription{manual, remote})
+	state.etags[manual.ID], state.etags[remote.ID] = "old-input", "remote-etag"
+	state.probeCursors[manual.ID], state.probeCursors[remote.ID] = 5, 9
+	manual.InputRef = strings.Repeat("b", 64)
+	now := time.Unix(1000, 0)
+	state.sync([]settings.Subscription{manual, remote}, now)
+	if state.etags[manual.ID] != "" || state.probeCursors[manual.ID] != 0 || !state.nextRefresh[manual.ID].Equal(now) {
+		t.Fatal("new input inherited old validation/probe state")
+	}
+	if state.etags[remote.ID] != "remote-etag" || state.probeCursors[remote.ID] != 9 {
+		t.Fatal("manual edit reset unrelated source")
+	}
+	if sourceRefreshDue(manual, now, time.Time{}, false) {
+		t.Fatal("manual edit was scheduled as a network subscription")
+	}
+}
 
 func TestChangedSubscriptionURLDropsOldValidatorOnlyForThatSource(t *testing.T) {
 	first := settings.Subscription{ID: "first", URL: "https://old.example.test/feed", FetchVia: "proxy-first", UpdateMode: "automatic", UpdateSeconds: 1800}

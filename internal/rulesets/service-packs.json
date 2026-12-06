@@ -11,7 +11,14 @@
     "id": "ru-banks",
     "included_pack_ids": [],
     "name": "Russian banks and payments",
-    "upstream_name": "category-bank-ru"
+    "upstream_name": "category-bank-ru",
+    "fallback_domains": [
+      "privetmir.ru",
+      "vamprivet.ru",
+      "mirpay.ru",
+      "mirpayonline.ru",
+      "tstatic.ru"
+    ]
   },
   {
     "description": "Marketplaces, classifieds, shops, delivery services and their CDNs.",
@@ -21,7 +28,18 @@
       "ru-retail"
     ],
     "name": "Russian marketplaces, classifieds, delivery and retail",
-    "upstream_name": "category-ecommerce-ru"
+    "upstream_name": "category-ecommerce-ru",
+    "fallback_domains": [
+      "cdek.ru",
+      "pochta.ru",
+      "boxberry.ru",
+      "5post.ru",
+      "kuper.ru",
+      "megamarket.ru",
+      "samokat.ru",
+      "vseinstrumenti.ru",
+      "aliexpress.ru"
+    ]
   },
   {
     "description": "Search, Maps, Mail, Cloud, Disk, Go, Taxi, Food, Market, Kinopoisk and shared CDNs.",
@@ -42,7 +60,16 @@
     "id": "ru-travel",
     "included_pack_ids": [],
     "name": "Russian transport and travel",
-    "upstream_name": "category-travel-ru"
+    "upstream_name": "category-travel-ru",
+    "fallback_domains": [
+      "aeroflot.ru",
+      "s7.ru",
+      "pobeda.aero",
+      "utair.ru",
+      "uralairlines.ru",
+      "sutochno.ru",
+      "2gis.com"
+    ]
   },
   {
     "description": "Account portals, websites, apps and CDNs of Russian telecom operators.",
@@ -54,7 +81,13 @@
       "ru-telecom-t2"
     ],
     "name": "Russian mobile operators and internet providers",
-    "upstream_name": null
+    "upstream_name": null,
+    "fallback_domains": [
+      "beeline.ru",
+      "vimpelcom.ru",
+      "dom.ru",
+      "ertelecom.ru"
+    ]
   },
   {
     "description": "News, TV channels, streaming services, video, radio, music and CDNs.",
@@ -63,7 +96,22 @@
       "ru-entertainment"
     ],
     "name": "Russian media, TV, video streaming and music",
-    "upstream_name": "category-media-ru"
+    "upstream_name": "category-media-ru",
+    "fallback_domains": [
+      "vkvideo.ru",
+      "kion.ru",
+      "smotrim.ru",
+      "1tv.ru",
+      "ntv.ru",
+      "matchtv.ru",
+      "rbc.ru",
+      "kommersant.ru",
+      "lenta.ru",
+      "tass.ru",
+      "ria.ru",
+      "interfax.ru",
+      "zvuk.com"
+    ]
   },
   {
     "description": "Learning platforms, job listings, development, cloud services, hosting and IT media.",
@@ -72,14 +120,54 @@
       "ru-tech-media"
     ],
     "name": "Russian education, jobs and IT services",
-    "upstream_name": "category-education-ru"
+    "upstream_name": "category-education-ru",
+    "fallback_domains": [
+      "hh.ru",
+      "hhcdn.ru",
+      "superjob.ru",
+      "rabota.ru",
+      "zarplata.ru",
+      "habr.com",
+      "habrastorage.org",
+      "vc.ru",
+      "gitverse.ru",
+      "gitflic.ru",
+      "selectel.ru",
+      "timeweb.cloud",
+      "timeweb.com",
+      "beget.com",
+      "reg.ru",
+      "cloud.ru",
+      "stepik.org",
+      "skillbox.ru",
+      "skyeng.ru",
+      "skysmart.ru",
+      "uchi.ru",
+      "foxford.ru",
+      "dnevnik.ru",
+      "netology.ru"
+    ]
   },
   {
     "description": "Broad rule covering most Russian domain zones.",
     "id": "ru-all",
     "included_pack_ids": [],
     "name": "RU/РФ domains and Russian services",
-    "upstream_name": "category-ru"
+    "upstream_name": "category-ru",
+    "fallback_domains": [
+      "ru",
+      "su",
+      "xn--p1ai",
+      "habr.com",
+      "habrastorage.org",
+      "stepik.org",
+      "timeweb.cloud",
+      "timeweb.com",
+      "beget.com",
+      "pobeda.aero",
+      "2gis.com",
+      "zvuk.com"
+    ]
   },
   {
     "description": "",
@@ -151,7 +239,34 @@
     "name": "Chinese social networks",
     "description": "Chinese social platforms from the public domain-list-community list.",
     "upstream_name": "category-social-media-cn",
-    "included_pack_ids": []
+    "included_pack_ids": [],
+    "fallback_domains": [
+      "wechat.com",
+      "qq.com",
+      "qpic.cn",
+      "servicewechat.com"
+    ]
+  },
+  {
+    "country": "cn",
+    "description": "Taobao, Tmall, JD and Pinduoduo.",
+    "id": "cn-marketplaces",
+    "included_pack_ids": [],
+    "name": "Chinese marketplaces",
+    "upstream_name": "",
+    "fallback_domains": [
+      "taobao.com",
+      "taobaocdn.com",
+      "tmall.com",
+      "jd.com",
+      "jdcdn.com",
+      "360buyimg.com",
+      "pinduoduo.com",
+      "yangkeduo.com",
+      "pddpic.com",
+      "tbcdn.cn",
+      "alicdn.com"
+    ]
   },
   {
     "id": "cn-media",
@@ -495,11 +610,9 @@
     "name": "CN/中国/中國 domains and Chinese services",
     "description": "Country domain zones and all thematic lists. Enable IP networks separately with GeoIP.",
     "included_pack_ids": [
-      "cn-banks",
-      "cn-social",
-      "cn-media",
       "cn-ai",
       "cn-automobile",
+      "cn-banks",
       "cn-blog",
       "cn-cdn",
       "cn-collaborate",
@@ -515,6 +628,8 @@
       "cn-hospital",
       "cn-httpdns",
       "cn-logistics",
+      "cn-marketplaces",
+      "cn-media",
       "cn-mooc",
       "cn-netdisk",
       "cn-network-security",
@@ -523,6 +638,7 @@
       "cn-outsource",
       "cn-scholar",
       "cn-securities",
+      "cn-social",
       "cn-wiki"
     ],
     "upstream_name": "",
@@ -584,7 +700,8 @@
       "bybit.eu",
       "bybit.kz",
       "bybit.tr",
-      "bybitgeorgia.ge"
+      "bybitgeorgia.ge",
+      "bydstatic.com"
     ],
     "id": "bybit",
     "included_pack_ids": [
@@ -670,10 +787,14 @@
       "googlevideo.com",
       "ytimg.com",
       "youtube-nocookie.com",
-      "ggpht.com"
+      "ggpht.com",
+      "widevine.com"
     ],
     "ip_cidrs": [],
-    "country": "ww"
+    "country": "ww",
+    "fallback_exact_domains": [
+      "jnn-pa.googleapis.com"
+    ]
   },
   {
     "id": "telegram",
@@ -688,22 +809,15 @@
       "t.me",
       "telegra.ph"
     ],
-    "ip_cidrs": [
-      "91.108.56.0/22",
-      "91.108.4.0/22",
-      "91.108.8.0/22",
-      "91.108.16.0/22",
-      "91.108.12.0/22",
-      "149.154.160.0/20",
-      "91.105.192.0/23",
-      "91.108.20.0/22",
-      "185.76.151.0/24",
-      "2001:b28:f23d::/48",
-      "2001:b28:f23f::/48",
-      "2001:67c:4e8::/48",
-      "2001:b28:f23c::/48",
-      "2a0a:f280::/32"
-    ],
+    "country": "ww"
+  },
+  {
+    "id": "meta",
+    "name": "Meta",
+    "description": "WhatsApp, Instagram, Facebook, Messenger and Threads.",
+    "included_pack_ids": ["whatsapp", "instagram", "facebook", "threads"],
+    "upstream_name": "",
+    "fallback_domains": [],
     "country": "ww"
   },
   {
@@ -720,9 +834,9 @@
       "whatsapp.net",
       "whatsapp.org",
       "whatsapp.tv",
-      "whatsappbrand.com"
+      "whatsappbrand.com",
+      "fbcdn.net"
     ],
-    "ip_cidrs": [],
     "country": "ww"
   },
   {
@@ -735,9 +849,10 @@
       "discord.com",
       "discord.gg",
       "discordapp.com",
-      "discordapp.net"
+      "discordapp.net",
+      "discord.media",
+      "discordcdn.com"
     ],
-    "ip_cidrs": [],
     "country": "ww"
   },
   {
@@ -748,10 +863,28 @@
     "upstream_name": "instagram",
     "fallback_domains": [
       "instagram.com",
-      "cdninstagram.com"
+      "cdninstagram.com",
+      "fbcdn.net"
     ],
     "ip_cidrs": [],
     "country": "ww"
+  },
+  {
+    "id": "threads",
+    "name": "Threads",
+    "description": "",
+    "included_pack_ids": [],
+    "upstream_name": "threads",
+    "fallback_domains": [
+      "threads.com",
+      "threads.net",
+      "cdninstagram.com",
+      "fbcdn.net"
+    ],
+    "country": "ww",
+    "fallback_exact_domains": [
+      "i.instagram.com"
+    ]
   },
   {
     "id": "facebook",
@@ -763,7 +896,11 @@
       "facebook.com",
       "facebook.net",
       "fbcdn.net",
-      "fb.com"
+      "fb.com",
+      "messenger.com",
+      "m.me",
+      "meta.com",
+      "metacdn.com"
     ],
     "ip_cidrs": [],
     "country": "ww"
@@ -778,9 +915,40 @@
       "tiktok.com",
       "tiktokcdn.com",
       "tiktokv.com",
-      "byteoversea.com"
+      "byteoversea.com",
+      "ibytedtos.com",
+      "ibyteimg.com"
     ],
     "ip_cidrs": [],
+    "country": "ww"
+  },
+  {
+    "id": "twitter",
+    "name": "X / Twitter",
+    "description": "",
+    "included_pack_ids": [],
+    "upstream_name": "twitter",
+    "fallback_domains": [
+      "x.com",
+      "twitter.com",
+      "twimg.com",
+      "t.co"
+    ],
+    "country": "ww"
+  },
+  {
+    "id": "twitch",
+    "name": "Twitch",
+    "description": "",
+    "included_pack_ids": [],
+    "upstream_name": "twitch",
+    "fallback_domains": [
+      "twitch.tv",
+      "ttvnw.net",
+      "jtvnw.net",
+      "twitchcdn.net",
+      "live-video.net"
+    ],
     "country": "ww"
   },
   {
@@ -833,28 +1001,73 @@
     "name": "Claude",
     "description": "Claude, Claude Code, Anthropic API and first-party static assets; no broad rules for third-party CDNs.",
     "included_pack_ids": [],
-    "upstream_name": null,
+    "upstream_name": "anthropic",
     "fallback_domains": [
       "claude.ai",
       "anthropic.com",
-      "claudeusercontent.com"
+      "claudeusercontent.com",
+      "claude.com",
+      "clau.de",
+      "claudemcpclient.com"
     ],
     "ip_cidrs": [],
     "country": "ww"
   },
   {
-    "id": "antigravity",
-    "name": "Antigravity",
-    "description": "Antigravity and required Google AI APIs; no broad rule for google.com or googleapis.com.",
+    "id": "google-gemini",
+    "name": "Google Gemini",
+    "description": "Gemini, NotebookLM, AI Studio and Antigravity.",
     "included_pack_ids": [],
-    "upstream_name": null,
+    "upstream_name": "google-gemini",
     "fallback_domains": [
+      "ai.google.dev",
+      "aistudio.google.com",
+      "antigravity.googleapis.com",
+      "antigravity-pa.googleapis.com",
       "antigravity.google",
       "aiplatform.googleapis.com",
+      "gemini.google.com",
+      "gemini.gstatic.com",
       "generativelanguage.googleapis.com",
-      "servicedirectory.googleapis.com"
+      "notebooklm.google.com",
+      "notebooklm.googleapis.com",
+      "notebooklm-pa.googleapis.com",
+      "servicedirectory.googleapis.com",
+      "firebase.studio"
     ],
     "ip_cidrs": [],
+    "country": "ww",
+    "fallback_exact_domains": [
+      "idx.google.com"
+    ]
+  },
+  {
+    "id": "cursor",
+    "name": "Cursor",
+    "description": "",
+    "included_pack_ids": [],
+    "upstream_name": "cursor",
+    "fallback_domains": [
+      "cursor.com",
+      "cursor.sh",
+      "cursorapi.com",
+      "cursor-cdn.com",
+      "cursorvm.com"
+    ],
+    "country": "ww"
+  },
+  {
+    "id": "xai",
+    "name": "Grok / xAI",
+    "description": "",
+    "included_pack_ids": [],
+    "upstream_name": "xai",
+    "fallback_domains": [
+      "grok.com",
+      "grok.x.com",
+      "grokbot.com",
+      "x.ai"
+    ],
     "country": "ww"
   },
   {
@@ -873,6 +1086,25 @@
     "country": "ww"
   },
   {
+    "id": "docker",
+    "name": "Docker Hub",
+    "description": "",
+    "included_pack_ids": [],
+    "upstream_name": "docker",
+    "fallback_domains": [
+      "docker.com",
+      "docker.io",
+      "registry-1.docker.io",
+      "dockerstatic.com",
+      "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com"
+    ],
+    "country": "ww",
+    "fallback_exact_domains": [
+      "dseasb33srnrn.cloudfront.net",
+      "production.cloudfront.docker.com"
+    ]
+  },
+  {
     "id": "steam",
     "name": "Steam",
     "description": "",
@@ -885,6 +1117,86 @@
       "steamcontent.com"
     ],
     "ip_cidrs": [],
+    "country": "ww"
+  },
+  {
+    "id": "playstation",
+    "name": "PlayStation Network",
+    "description": "",
+    "included_pack_ids": [],
+    "upstream_name": "playstation",
+    "fallback_domains": [
+      "playstation.com",
+      "playstation.net",
+      "playstationnetwork.com",
+      "sonyentertainmentnetwork.com",
+      "account.sony.com"
+    ],
+    "country": "ww"
+  },
+  {
+    "id": "xbox",
+    "name": "Xbox",
+    "description": "",
+    "included_pack_ids": [],
+    "upstream_name": "xbox",
+    "fallback_domains": [
+      "xbox.com",
+      "xboxlive.com",
+      "xboxservices.com",
+      "xboxgamepass.com",
+      "gamepass.com",
+      "xboxab.com",
+      "sfx.ms",
+      "forzamotorsport.net",
+      "minecraft.net",
+      "mojang.com"
+    ],
+    "country": "ww",
+    "fallback_exact_domains": [
+      "login.live.com"
+    ]
+  },
+  {
+    "id": "epicgames",
+    "name": "Epic Games",
+    "description": "",
+    "included_pack_ids": [],
+    "upstream_name": "epicgames",
+    "fallback_domains": [
+      "epicgames.com",
+      "epicgames.dev",
+      "epicgamescdn.com",
+      "fortnite.com",
+      "easy.ac",
+      "easyanticheat.net",
+      "eac-cdn.com",
+      "egdownload.fastly-edge.com",
+      "fortnite-vod.akamaized.net",
+      "unrealengine.com",
+      "fab.com",
+      "rocketleague.com",
+      "psyonix.com"
+    ],
+    "country": "ww"
+  },
+  {
+    "id": "supercell",
+    "name": "Supercell",
+    "description": "Brawl Stars, Clash Royale and other Supercell games.",
+    "included_pack_ids": [],
+    "upstream_name": "supercell",
+    "fallback_domains": [
+      "supercell.com",
+      "supercell.net",
+      "supercellgames.com",
+      "supercellid.com",
+      "brawlstars.com",
+      "brawlstarsgame.com",
+      "clashroyale.com",
+      "clashroyaleapp.com",
+      "clashofclans.com"
+    ],
     "country": "ww"
   },
   {
@@ -935,7 +1247,8 @@
       "coolkit.cc",
       "coolkit.cn",
       "ewelink.cc",
-      "ewelink.cn"
+      "ewelink.cn",
+      "sonoff.tech"
     ],
     "country": "ww",
     "upstream_name": ""
@@ -948,10 +1261,19 @@
     "fallback_domains": [
       "io.mi.com",
       "iot.mi.com",
-      "account.xiaomi.com"
+      "account.xiaomi.com",
+      "home.mi.com",
+      "api.mina.mi.com",
+      "xiaomi.net",
+      "mi-img.com",
+      "miot-spec.org"
     ],
     "country": "ww",
-    "upstream_name": ""
+    "upstream_name": "xiaomi-iot",
+    "fallback_exact_domains": [
+      "fds.api.xiaomi.com",
+      "xmpush.xiaomi.com"
+    ]
   },
   {
     "id": "tuya",
@@ -978,7 +1300,9 @@
     "fallback_domains": [
       "aqara.com",
       "aqara.cn",
-      "aiot-rpc.ankasa.cn"
+      "aiot-rpc.ankasa.cn",
+      "lumiunited.com",
+      "lumiunited.cn"
     ],
     "country": "ww",
     "upstream_name": ""
@@ -989,7 +1313,9 @@
     "description": "Cloud API and WebSocket connections for Shelly devices.",
     "included_pack_ids": [],
     "fallback_domains": [
-      "shelly.cloud"
+      "shelly.cloud",
+      "shelly.com",
+      "allterco.com"
     ],
     "country": "ww",
     "upstream_name": ""

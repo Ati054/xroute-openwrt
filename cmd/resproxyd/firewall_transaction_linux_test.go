@@ -41,7 +41,7 @@ func newFirewallHarness(t *testing.T) firewallHarness {
 	write(h.script, script)
 	write(filepath.Join(h.state, "legacy4"), "")
 	write(filepath.Join(h.state, "legacy6"), "")
-	write(filepath.Join(h.root, "bin/fw4"), "#!/bin/sh\nexit 0\n")
+	write(filepath.Join(h.root, "bin/fw4"), "#!/bin/sh\n[ \"${TEST_FW4_CHECK_FAIL:-0}\" = 0 ]\n")
 	write(filepath.Join(h.root, "bin/ip"), `#!/bin/sh
 printf '%s\n' "$*" >> "$TEST_STATE/ip-actions"
 case "$1" in -4) family=4;; -6) family=6;; *) exit 1;; esac
@@ -77,14 +77,19 @@ case "$*" in
 esac
 case "$1" in
  list|-a) exit 1;;
- -c) exit 0;;
+ -c) [ "${TEST_NFT_CHECK_FAIL:-0}" = 0 ]; exit $?;;
  -f)
   [ "${TEST_NFT_FAIL:-0}" = 0 ] || exit 1
   if [ "${TEST_EXPECT_MARKERS:-0}" = 1 ];then
    test -e "$TEST_STATE/capture-protected.active" || exit 2
    test -e "$TEST_STATE/crash-fallback.active" || exit 3
   fi
-  cp "$TEST_STATE/firewall.nft" "$TEST_STATE/kernel"
+  include="$(sed -n 's/^include "\(.*\)"$/\1/p' "$2")"
+  if [ -n "$include" ]; then
+   cp "$include" "$TEST_STATE/kernel"
+  else
+   : > "$TEST_STATE/kernel"
+  fi
   echo nft-committed >> "$TEST_STATE/ip-actions"
   ;;
 esac
@@ -94,8 +99,13 @@ case "$1" in
  capture-restore-rules)
   mode=apply
   test ! -e "$TEST_STATE/capture-protected.active" || mode=guard
+  if grep -qx 'planned routing transition' "$TEST_STATE/capture-protected.active" 2>/dev/null; then mode=transition; fi
   echo "# resproxy-restore $mode br-lan 12345 1053"
   echo "$mode"
+  ;;
+ capture-transition-rules)
+  echo '# resproxy-restore transition br-lan 12345 1053'
+  echo transition
   ;;
  capture-rules) echo apply;;
  capture-guard-rules) echo guard;;
@@ -141,10 +151,54 @@ func TestScopedPolicyRuleMigrationCommitsBeforeRetiringLegacy(t *testing.T) {
 }
 
 func (h firewallHarness) command(action string, extra ...string) *exec.Cmd {
-	cmd := exec.Command("sh", h.script, action, "br-lan", "12345", "1053", "auto")
+	args := []string{h.script, action, "br-lan", "12345", "1053", "auto"}
+	if action == "transition" {
+		args = append(args, "--restore-config-stdin")
+	}
+	cmd := exec.Command("sh", args...)
 	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(h.root, "bin")+":"+os.Getenv("PATH"), "TEST_STATE="+h.state)
 	cmd.Env = append(cmd.Env, extra...)
 	return cmd
+}
+
+func TestAcknowledgedFirewallRestoreValidatesItsOwnBatch(t *testing.T) {
+	for _, test := range []struct {
+		name, action, failure string
+		wantError             bool
+	}{
+		{"restore", "restore", "TEST_FW4_CHECK_FAIL=1", false},
+		{"startup", "ready", "TEST_FW4_CHECK_FAIL=1", true},
+		{"invalid batch", "restore", "TEST_NFT_CHECK_FAIL=1", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newFirewallHarness(t)
+			include := filepath.Join(h.state, "firewall.nft")
+			if err := os.WriteFile(include, []byte("previous\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			output, err := h.command(test.action, test.failure).CombinedOutput()
+			if (err != nil) != test.wantError {
+				t.Fatalf("action %s: %v %s", test.action, err, output)
+			}
+			body, err := os.ReadFile(include)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.wantError {
+				if string(body) != "previous\n" {
+					t.Fatalf("failed validation changed the persistent include: %q", body)
+				}
+				if _, err := os.Stat(filepath.Join(h.state, "kernel")); !os.IsNotExist(err) {
+					t.Fatalf("failed validation changed the live rules: %v", err)
+				}
+			} else {
+				live, err := os.ReadFile(filepath.Join(h.state, "kernel"))
+				if err != nil || string(live) != string(body) || !strings.HasSuffix(string(body), "\napply\n") {
+					t.Fatalf("invalid restore state: include=%q live=%q err=%v", body, live, err)
+				}
+			}
+		})
+	}
 }
 
 func TestQueuedFirewallRestoreCannotReinstallStartupGuard(t *testing.T) {
@@ -195,6 +249,36 @@ func TestQueuedFirewallRestoreCannotReinstallStartupGuard(t *testing.T) {
 	kernel, err := os.ReadFile(filepath.Join(h.state, "kernel"))
 	if err != nil || !strings.HasSuffix(string(kernel), "\napply\n") {
 		t.Fatalf("stale guard restored: %q, %v", kernel, err)
+	}
+}
+
+func TestPlannedFirewallTransitionSurvivesRestoreUntilReady(t *testing.T) {
+	h := newFirewallHarness(t)
+	marker := filepath.Join(h.state, "capture-protected.active")
+	if out, err := h.command("transition", "TEST_NFT_FAIL=1").CombinedOutput(); err == nil {
+		t.Fatalf("failed transition was accepted: %s", out)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("failed transition recorded a phase: %v", err)
+	}
+	for _, action := range []string{"transition", "restore"} {
+		if out, err := h.command(action).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v: %s", action, err, out)
+		}
+		phase, err := os.ReadFile(marker)
+		if err != nil || string(phase) != "planned routing transition\n" {
+			t.Fatalf("%s: phase=%q: %v", action, phase, err)
+		}
+		live, err := os.ReadFile(filepath.Join(h.state, "kernel"))
+		if err != nil || !strings.HasSuffix(string(live), "\ntransition\n") {
+			t.Fatalf("%s: rules=%q: %v", action, live, err)
+		}
+	}
+	if out, err := h.command("ready").CombinedOutput(); err != nil {
+		t.Fatalf("ready: %v: %s", err, out)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("ready retained the transition phase: %v", err)
 	}
 }
 

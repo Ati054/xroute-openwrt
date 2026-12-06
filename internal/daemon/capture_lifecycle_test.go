@@ -5,10 +5,39 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestReassertCaptureSkipsDuplicatePreflightOnlyWhileGuarded(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	paths := Paths{DataRoot: t.TempDir(), RunRoot: t.TempDir()}
+	config := captureInputFixture()
+	if err := os.WriteFile(captureRecoveryPath(paths), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, protected := range []bool{false, true} {
+		if protected {
+			if err := os.WriteFile(protectionFile(paths), []byte("transition guard"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := ReassertCapture(t.Context(), config, paths)
+		if protected {
+			if err == nil || !strings.Contains(err.Error(), "invalid network recovery ownership or version") {
+				t.Fatalf("reassert should still validate the recovery plan: %v", err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "LAN capture is unavailable") {
+			t.Fatalf("missing guard must require full preflight: %v", err)
+		}
+	}
+	if err := ProtectCapture(t.Context(), config, paths); err == nil || !strings.Contains(err.Error(), "LAN capture is unavailable") {
+		t.Fatalf("an explicit first guard must still check compatibility: %v", err)
+	}
+}
 
 func TestStartupRollbackRetainsScopedProtectionAndRestoresDNS(t *testing.T) {
 	paths := Paths{RunRoot: t.TempDir()}
@@ -165,5 +194,28 @@ func TestFailureRecoveryDoesNotTouchAnotherLiveController(t *testing.T) {
 	}
 	if !ProtectionActive(paths) || StartupFailed(paths) {
 		t.Fatal("failed second launch changed the live controller's network")
+	}
+}
+
+func TestBootGuardLeavesLiveControllerDuringAPKPostInstall(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("OpenWrt guard uses the Linux controller flock")
+	}
+	paths := Paths{RunRoot: t.TempDir()}
+	lock, err := acquireController(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	const previous = "active controller state"
+	if err := os.WriteFile(protectionFile(paths), []byte(previous), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := BootstrapCapture(t.Context(), captureInputFixture(), paths); err != nil {
+		t.Fatal("boot guard reported a live controller as an upgrade failure", err)
+	}
+	body, err := os.ReadFile(protectionFile(paths))
+	if err != nil || string(body) != previous {
+		t.Fatal("boot guard replaced the active controller's protection", err)
 	}
 }

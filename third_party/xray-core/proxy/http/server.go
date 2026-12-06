@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"io"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/outbound"
 	"github.com/xtls/xray-core/features/policy"
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/proxy"
@@ -31,6 +33,7 @@ import (
 type Server struct {
 	config        *ServerConfig
 	policyManager policy.Manager
+	instance      *core.Instance
 }
 
 // NewServer creates a new HTTP inbound handler.
@@ -38,6 +41,7 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	v := core.MustFromContext(ctx)
 	s := &Server{
 		config:        config,
+		instance:      v,
 		policyManager: v.GetFeature(policy.ManagerType()).(policy.Manager),
 	}
 
@@ -132,6 +136,21 @@ Start:
 	request, err := http.ReadRequest(reader)
 	if err != nil {
 		return errors.New("failed to read http request").Base(err)
+	}
+	if len(request.Header.Values("X-XRoute-Core")) != 0 || len(request.Header.Values("X-XRoute-Path")) != 0 {
+		peer, err := netip.ParseAddrPort(conn.RemoteAddr().String())
+		if err != nil || !peer.Addr().IsLoopback() || !strings.HasPrefix(inbound.Tag, "resproxy-dns-") || request.Method != "CONNECT" || len(request.Header.Values("X-XRoute-Core")) != 1 || len(request.Header.Values("X-XRoute-Path")) != 1 {
+			return common.Error2(conn.Write([]byte("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")))
+		}
+		identity, tag := request.Header.Get("X-XRoute-Core"), request.Header.Get("X-XRoute-Path")
+		scope, ok := s.instance.GetFeature(outbound.OwnedPathScopeType()).(outbound.OwnedPathScope)
+		if !ok || identity != scope.CoreIdentity() || !strings.HasPrefix(tag, "xroute-owned-"+identity+"-") || len(tag) != len("xroute-owned-")+32+1+16 || s.instance.GetFeature(outbound.ManagerType()).(outbound.Manager).GetHandler(tag) == nil {
+			return common.Error2(conn.Write([]byte("HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")))
+		}
+		ctx = session.SetForcedOutboundTagToContext(ctx, tag)
+		inbound.CanSpliceCopy = 3
+		request.Header.Del("X-XRoute-Core")
+		request.Header.Del("X-XRoute-Path")
 	}
 
 	if len(s.config.Accounts) > 0 {

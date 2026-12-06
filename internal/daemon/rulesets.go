@@ -46,6 +46,12 @@ func loadRulesetSnapshot(paths Paths) rulesets.Snapshot {
 }
 
 func withRulesets(base xray.BaseConfig, policies []settings.Policy, snapshot rulesets.Snapshot, assetRoots ...string) (xray.BaseConfig, error) {
+	networks, err := snapshot.ServiceNetworks.CatalogWithSources(snapshot.ServiceNetworkSources)
+	if err != nil {
+		return xray.BaseConfig{}, err
+	}
+	base.ServiceNetworkProof = nil
+	base.ServiceNetworkSources = nil
 	assetRoot := ""
 	if len(assetRoots) > 0 {
 		assetRoot = assetRoots[0]
@@ -61,6 +67,20 @@ func withRulesets(base xray.BaseConfig, policies []settings.Policy, snapshot rul
 		base.Policies[index].Rules = append([]xray.RouteRule(nil), base.Policies[index].Rules...)
 		for ruleIndex := range base.Policies[index].Rules {
 			rule := &base.Policies[index].Rules[ruleIndex]
+			if key := rule.ExternalKey; key != "" {
+				list, found := snapshot.External[key]
+				if !found {
+					var err error
+					if assetRoot == "" {
+						return xray.BaseConfig{}, errors.New("external rule-list data unavailable")
+					}
+					list, err = preparedRuleFeed(filepath.Dir(assetRoot), key)
+					if err != nil {
+						return xray.BaseConfig{}, errors.New("external rule list has no valid local copy")
+					}
+				}
+				rule.ExternalDomains, rule.ExternalCIDRs = list.Domains, list.CIDRs
+			}
 			selectedPacks, err := rulesets.Components(rule.ServicePacks)
 			if err != nil {
 				return xray.BaseConfig{}, err
@@ -91,11 +111,23 @@ func withRulesets(base xray.BaseConfig, policies []settings.Policy, snapshot rul
 				}
 				serviceExpressions = append(serviceExpressions, expressions...)
 			}
-			serviceIPs, err := rulesets.ServiceCIDRs(rule.ServicePacks)
+			serviceIPs, err := rulesets.ServiceCIDRs(rule.ServicePacks, networks)
 			if err != nil {
 				return xray.BaseConfig{}, err
 			}
 			rule.CIDRs = append(append([]string(nil), rule.CIDRs...), serviceIPs...)
+			rule.ServiceUDPCIDRs, err = rulesets.ServiceUDPCIDRs(rule.ServicePacks, networks)
+			if err != nil {
+				return xray.BaseConfig{}, err
+			}
+			rule.ServicePortMatches, err = rulesets.ServicePortMatches(rule.ServicePacks, networks)
+			if err != nil {
+				return xray.BaseConfig{}, err
+			}
+			if len(serviceIPs)+len(rule.ServiceUDPCIDRs)+len(rule.ServicePortMatches) > 0 {
+				base.ServiceNetworkProof = snapshot.ServiceNetworks
+				base.ServiceNetworkSources = snapshot.ServiceNetworkSources
+			}
 			rule.ServiceDomains = serviceExpressions
 			if rule.Country == "" {
 				continue
@@ -164,17 +196,28 @@ func runRulesetUpdates(ctx context.Context, config settings.Config, paths Paths,
 	runRulesetUpdatesUsing(ctx, config, paths, manager, initial, initialBase, updateDNS, fetchSelectedRulesets)
 }
 
-func runRulesetUpdatesUsing(ctx context.Context, config settings.Config, paths Paths, manager rulesetRoutingRuntime, initial rulesets.Snapshot, initialBase xray.BaseConfig, updateDNS func([]dnsproxy.Policy) error, fetch selectedRulesetFetcher) {
+func runRulesetUpdatesUsing(ctx context.Context, config settings.Config, paths Paths, manager rulesetRoutingRuntime, initial rulesets.Snapshot, initialBase xray.BaseConfig, updateDNS func([]dnsproxy.Policy) error, fetch selectedRulesetFetcher, graphApply ...func(context.Context, rulesets.Snapshot) error) {
+	runRulesetUpdatesWithWork(ctx, config, paths, manager, initial, initialBase, updateDNS, fetch, nil, graphApply...)
+}
+
+func runRulesetUpdatesWithWork(ctx context.Context, config settings.Config, paths Paths, manager rulesetRoutingRuntime, initial rulesets.Snapshot, initialBase xray.BaseConfig, updateDNS func([]dnsproxy.Policy) error, fetch selectedRulesetFetcher,
+	workContext func(context.Context, bool) (context.Context, func()), graphApply ...func(context.Context, rulesets.Snapshot) error) {
+	if workContext == nil {
+		workContext = func(ctx context.Context, _ bool) (context.Context, func()) { return ctx, func() {} }
+	}
 	selected, countries := selectedRulesetSources(config)
+	feeds := selectedRuleFeeds(config)
 	progress := initialRulesetProgress(config, initial)
 	publishRulesetProgress(paths, progress)
-	if len(selected) == 0 && len(countries) == 0 {
+	if len(selected) == 0 && len(countries) == 0 && len(feeds) == 0 {
 		// The configuration no longer references any downloaded lists. Do not
 		// retain their previous snapshot on flash or in the running process.
-		if len(initial.Packs) > 0 || len(initial.Countries) > 0 {
+		if len(initial.Packs) > 0 || len(initial.Countries) > 0 || len(initial.External) > 0 {
 			if err := rulesets.Save(rulesetSnapshotPath(paths), rulesets.Snapshot{
-				Version: rulesets.SnapshotVersion,
-				Packs:   map[string]rulesets.Rules{},
+				Version:               rulesets.SnapshotVersion,
+				Packs:                 map[string]rulesets.Rules{},
+				ServiceNetworks:       initial.ServiceNetworks,
+				ServiceNetworkSources: initial.ServiceNetworkSources,
 			}); err != nil {
 				log.Printf("resproxy: unused ruleset snapshot could not be removed: %v", err)
 			}
@@ -210,18 +253,40 @@ func runRulesetUpdatesUsing(ctx context.Context, config settings.Config, paths P
 		next = time.Now().Add(time.Duration(config.RulesetUpdateSeconds) * time.Second)
 		progress.Phase = "queued"
 		publishRulesetProgress(paths, progress)
-		release, leaseErr := resources.BeginUpdate(ctx)
+		work, finishWork := workContext(ctx, requested)
+		release, leaseErr := resources.BeginUpdate(work)
 		if leaseErr != nil {
+			deferred := errors.Is(context.Cause(work), errManualRefreshPending)
+			finishWork()
+			if deferred {
+				next = time.Now().Add(10 * time.Second)
+				progress.Phase = "scheduled"
+				publishRulesetProgress(paths, progress)
+				continue
+			}
 			return
 		}
 		progress.Phase = "downloading"
 		publishRulesetProgress(paths, progress)
-		candidate, packStatuses, err := fetch(ctx, selected, countries, current, config.Base.HTTPPort)
+		candidate, packStatuses, err := fetch(work, selected, countries, current, config.Base.HTTPPort)
+		if err == nil {
+			err = refreshRuleFeeds(work, feeds, config.Base.HTTPPort, &candidate)
+		}
 		if err == nil {
 			candidate, _, err = compactRulesetSnapshot(candidate, filepath.Join(paths.DataRoot, "geoip-assets"))
 			if err == nil {
 				unchangedDomainStatuses(current, candidate, packStatuses)
 			}
+		}
+		deferred := errors.Is(context.Cause(work), errManualRefreshPending)
+		finishWork()
+		if deferred {
+			release()
+			next = time.Now().Add(10 * time.Second)
+			progress.Phase = "scheduled"
+			publishRulesetProgress(paths, progress)
+			log.Printf("resproxy: automatic ruleset download deferred for interactive work")
+			continue
 		}
 		for _, pack := range packStatuses {
 			if pack.Error != "" && pack.Entries == 0 {
@@ -233,9 +298,17 @@ func runRulesetUpdatesUsing(ctx context.Context, config settings.Config, paths P
 			progress.Phase = "applying"
 			publishRulesetProgress(paths, progress)
 		}
-		coreLifecycleMu.RLock()
 		status := rulesetStatus{Phase: "ready", CheckedAt: time.Now().UTC(), ActiveUpdated: current.UpdatedAt, Packs: packStatuses}
-		if err == nil {
+		if err == nil && len(graphApply) != 0 {
+			err = graphApply[0](ctx, candidate)
+			if err == nil && !sameRulesetData(current, candidate) {
+				err = rulesets.Save(rulesetSnapshotPath(paths), candidate)
+				if err == nil {
+					current = candidate
+				}
+			}
+		} else if err == nil {
+			coreLifecycleMu.RLock()
 			previousBase := activeBase
 			published := false
 			dnsUpdated := false
@@ -265,8 +338,7 @@ func runRulesetUpdatesUsing(ctx context.Context, config settings.Config, paths P
 				}
 			}
 			if err == nil {
-				if !reflect.DeepEqual(current.Packs, candidate.Packs) ||
-					!reflect.DeepEqual(current.Countries, candidate.Countries) {
+				if !sameRulesetData(current, candidate) {
 					if saveErr := rulesets.Save(rulesetSnapshotPath(paths), candidate); saveErr != nil {
 						var rollbackErr error
 						if published {
@@ -286,9 +358,9 @@ func runRulesetUpdatesUsing(ctx context.Context, config settings.Config, paths P
 					}
 				}
 			}
+			coreLifecycleMu.RUnlock()
 		}
-		coreLifecycleMu.RUnlock()
-		if err == nil {
+		if err == nil && len(graphApply) == 0 {
 			if recoveryErr := refreshResolvedNetwork(ctx, paths, config.Base); recoveryErr != nil {
 				log.Printf("resproxy: could not save updated routing recovery snapshot: %v", recoveryErr)
 			}
@@ -314,21 +386,35 @@ func runRulesetUpdatesUsing(ctx context.Context, config settings.Config, paths P
 	}
 }
 
+func sameRulesetData(a, b rulesets.Snapshot) bool {
+	return reflect.DeepEqual(a.Packs, b.Packs) && reflect.DeepEqual(a.Countries, b.Countries) &&
+		reflect.DeepEqual(a.External, b.External) && reflect.DeepEqual(a.ServiceNetworks, b.ServiceNetworks) &&
+		reflect.DeepEqual(a.ServiceNetworkSources, b.ServiceNetworkSources)
+}
+
 func fetchSelectedRulesets(ctx context.Context, selected []string, countries map[string]rulesets.CountrySelection, current rulesets.Snapshot, proxyPort int) (rulesets.Snapshot, []rulesets.PackStatus, error) {
 	direct := subscription.NewHTTPClient(0)
 	defer direct.CloseIdleConnections()
 	directPacks := rulesets.HTTPFetch(20*time.Second, direct.Transport)
 	directGeoIP := rulesets.GeoIPHTTPFetch(20*time.Second, direct.Transport)
 	directRelease := rulesets.GeoSiteReleaseHTTPFetch(30*time.Second, direct.Transport)
-	if proxyPort <= 0 {
-		return rulesets.BuildSelected(ctx, selected, countries, current, directPacks, directRelease, directGeoIP)
+	packFetch, geoIPFetch, releaseFetch := directPacks, directGeoIP, directRelease
+	networkFetch := rulesets.ServiceNetworkHTTPFetch(15*time.Second, direct.Transport)
+	var releaseFallbacks []rulesets.ReleaseFetch
+	if proxyPort > 0 {
+		proxy := subscription.NewHTTPClient(proxyPort)
+		defer proxy.CloseIdleConnections()
+		packFetch = rulesets.FallbackFetch(rulesets.HTTPFetch(20*time.Second, proxy.Transport), directPacks)
+		geoIPFetch = rulesets.FallbackFetch(rulesets.GeoIPHTTPFetch(20*time.Second, proxy.Transport), directGeoIP)
+		releaseFetch = rulesets.GeoSiteReleaseHTTPFetch(30*time.Second, proxy.Transport)
+		releaseFallbacks = []rulesets.ReleaseFetch{directRelease}
+		networkFetch = rulesets.FallbackFetch(rulesets.ServiceNetworkHTTPFetch(15*time.Second, proxy.Transport), networkFetch)
 	}
-	proxy := subscription.NewHTTPClient(proxyPort)
-	defer proxy.CloseIdleConnections()
-	return rulesets.BuildSelected(ctx, selected, countries, current,
-		rulesets.FallbackFetch(rulesets.HTTPFetch(20*time.Second, proxy.Transport), directPacks),
-		rulesets.GeoSiteReleaseHTTPFetch(30*time.Second, proxy.Transport),
-		rulesets.FallbackFetch(rulesets.GeoIPHTTPFetch(20*time.Second, proxy.Transport), directGeoIP), directRelease)
+	candidate, statuses, err := rulesets.BuildSelected(ctx, selected, countries, current, packFetch, releaseFetch, geoIPFetch, releaseFallbacks...)
+	if err == nil {
+		statuses, err = rulesets.UpdateServiceNetworks(ctx, selected, current, &candidate, statuses, networkFetch)
+	}
+	return candidate, statuses, err
 }
 
 // Retain both confirmed and pending references before changing a live routing table.

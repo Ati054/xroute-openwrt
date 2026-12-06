@@ -3,9 +3,44 @@ package subscription
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
+
+func TestLegacyStructuredImportDoesNotPublishPartialGraph(t *testing.T) {
+	const standalone = `{"type":"socks","server":"direct.example.test","server_port":1080}`
+	const nested = `{"protocol":"vless","streamSettings":{"xhttpSettings":{"extra":{"downloadSettings":{"sockopt":{"dialerProxy":"PRIVATE-TRANSIT"}}}}}}`
+	const yaml = `proxies:
+  - {name: Direct, type: socks5, server: direct.example.test, port: 1080}
+`
+	for _, tc := range []struct{ name, body string }{
+		{"nested native transit", `{"outbounds":[` + standalone + "," + nested + `]}`},
+		{"YAML transit after node limit", yaml + `  - {name: Dependent, type: socks5, server: other.example.test, port: 1080, dialer-proxy: PRIVATE-TRANSIT}`},
+		{"YAML explicit and provider nodes", yaml + "proxy-providers:\n  edge: {type: inline, payload: []}\n"},
+		{"YAML provider only", "proxy-providers:\n  edge: {type: inline, payload: []}\n"},
+		{"JSON explicit and provider nodes", `{"proxies":[` + standalone + `],"proxy-providers":{"edge":{"type":"inline","payload":[]}}}`},
+		{"YAML group without node transit", yaml + "proxy-groups:\n  - {name: Choice, type: select, proxies: [Direct]}\n"},
+		{"JSON group without node transit", `{"proxies":[` + standalone + `],"proxy-groups":[{"name":"Choice","type":"select","proxies":["Direct"]}]}`},
+		{"sing-box group without node transit", `{"outbounds":[` + standalone + `,{"tag":"Choice","type":"selector","outbounds":["Direct"]}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nodes, _, err := ParseWithStats("feed", []byte(tc.body), 1)
+			if !errors.Is(err, errConnectionGraphRequired) || len(nodes) != 0 {
+				t.Fatalf("partially imported graph: %d nodes, %v", len(nodes), err)
+			}
+			if strings.Contains(err.Error(), "PRIVATE-TRANSIT") {
+				t.Fatal("graph error exposed subscription data")
+			}
+		})
+	}
+	if nodes, err := Parse("feed", []byte(yaml+"proxy-providers: {}\n"), 1); err != nil || len(nodes) != 1 {
+		t.Fatalf("empty provider map interfered with flat import: %d nodes, %v", len(nodes), err)
+	}
+	if nodes, err := Parse("feed", []byte(yaml+"proxy-groups: []\n"), 1); err != nil || len(nodes) != 1 {
+		t.Fatalf("empty group list interfered with flat import: %d nodes, %v", len(nodes), err)
+	}
+}
 
 func TestStructuredFormatsImportConnectionsOnly(t *testing.T) {
 	fixtures := []string{
@@ -32,7 +67,11 @@ rules:
 	}
 	for i, body := range fixtures {
 		nodes, stats, err := ParseWithStats("structured", []byte(body), 10)
-		if err != nil || len(nodes) != 1 || stats.Unsupported != 1 {
+		unsupported := 0
+		if i == 0 {
+			unsupported = 1
+		} // SSH is unsupported; bare direct/block are policy built-ins.
+		if err != nil || len(nodes) != 1 || stats.Unsupported != unsupported {
 			t.Fatalf("format %d: n=%d stats=%+v err=%v", i, len(nodes), stats, err)
 		}
 		if nodes[0].Protocol != "vless" || nodes[0].Transport != "ws" || nodes[0].Credentials["uuid"] != "2f1c08fc-3f43-4e95-8f57-f8bded750a1a" {

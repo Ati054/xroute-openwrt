@@ -124,6 +124,16 @@ func addInboundHandlers(server *Instance, configs []*InboundHandlerConfig) error
 }
 
 func AddOutboundHandler(server *Instance, config *OutboundHandlerConfig) error {
+	return AddOutboundHandlerWithContext(server.ctx, server, config)
+}
+
+// AddOutboundHandlerWithContext bounds admission by the caller's operation.
+// Construction deliberately keeps the instance context: a successful handler
+// must outlive the API request which installed it.
+func AddOutboundHandlerWithContext(ctx context.Context, server *Instance, config *OutboundHandlerConfig) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	outboundManager := server.GetFeature(outbound.ManagerType()).(outbound.Manager)
 	rawHandler, err := CreateObject(server, config)
 	if err != nil {
@@ -131,9 +141,25 @@ func AddOutboundHandler(server *Instance, config *OutboundHandlerConfig) error {
 	}
 	handler, ok := rawHandler.(outbound.Handler)
 	if !ok {
+		common.Close(rawHandler)
 		return errors.New("not an OutboundHandler")
 	}
-	if err := outboundManager.AddHandler(server.ctx, handler); err != nil {
+	if err := outboundManager.AddHandler(ctx, handler); err != nil {
+		// A rejected candidate may own WireGuard/Mux/transport resources.
+		// Never close a candidate a custom manager retained despite its error.
+		retained := false
+		if admission, ok := handler.(interface{ WasAdmitted() bool }); ok {
+			retained = admission.WasAdmitted()
+		}
+		for _, current := range outboundManager.ListHandlers(server.ctx) {
+			if current == handler {
+				retained = true
+				break
+			}
+		}
+		if !retained {
+			common.Close(handler)
+		}
 		return err
 	}
 	return nil

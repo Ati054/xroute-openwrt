@@ -969,7 +969,7 @@ func TestDriveXmuxOverH3(t *testing.T) {
 	settings := server.settings(&tls.Config{})
 	settings.ProtocolSettings = driveSettings().ProtocolSettings
 	settings.ProtocolSettings.(*Config).Xmux = &splithttp.XmuxConfig{HMaxRequestTimes: &splithttp.RangeConfig{From: 3, To: 3}}
-	storage, err := newDriveStorage(settings, settings.ProtocolSettings.(*Config))
+	storage, err := newDriveStorage(context.Background(), settings, settings.ProtocolSettings.(*Config))
 	if err != nil {
 		t.Fatalf("newDriveStorage: %v", err)
 	}
@@ -1010,7 +1010,7 @@ func TestSessionRetiresStalledConn(t *testing.T) {
 	stalledGrace = 0
 	t.Cleanup(func() { stalledGrace = oldGrace })
 	made := atomic.Int32{}
-	transport := &sessionTransport{pool: newConnPool(nil, func(connCtx context.Context) *http.Client {
+	transport := &sessionTransport{pool: newConnPool(context.Background(), nil, func(connCtx context.Context) *http.Client {
 		if made.Add(1) == 1 {
 			return &http.Client{Transport: stallConn{}}
 		}
@@ -1048,7 +1048,7 @@ func TestSessionRetiresStalledConn(t *testing.T) {
 
 func TestSessionIgnoresStallOfRetiredConn(t *testing.T) {
 	var made atomic.Int32
-	transport := &sessionTransport{pool: newConnPool(nil, func(connCtx context.Context) *http.Client {
+	transport := &sessionTransport{pool: newConnPool(context.Background(), nil, func(connCtx context.Context) *http.Client {
 		made.Add(1)
 		return &http.Client{Transport: okConn{}}
 	})}
@@ -1092,7 +1092,7 @@ func TestSessionIgnoresStallOfRetiredConn(t *testing.T) {
 }
 
 func TestSessionSparesFreshConn(t *testing.T) {
-	transport := &sessionTransport{pool: newConnPool(nil, func(connCtx context.Context) *http.Client {
+	transport := &sessionTransport{pool: newConnPool(context.Background(), nil, func(connCtx context.Context) *http.Client {
 		return &http.Client{Transport: okConn{}}
 	})}
 	send := func() {

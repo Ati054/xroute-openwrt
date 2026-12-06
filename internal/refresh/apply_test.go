@@ -51,6 +51,36 @@ func (r *fakeRuntime) Restore(_ context.Context, _, tag string) error {
 
 func firstNode(nodes []catalog.Node) (string, error) { return nodes[0].ID, nil }
 
+func TestApplyWithPreparationKeepsPublicationIndependent(t *testing.T) {
+	ctx := t.Context()
+	store := generation.Store{Root: t.TempDir()}
+	runtime := &fakeRuntime{previousTag: "block"}
+	service := Service{Store: store, Runtime: runtime}
+	first, err := service.Apply(ctx, "provider", []byte(linkCA), 10, "main", firstNode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preparation, cancel := context.WithCancel(ctx)
+	defer cancel()
+	_, err = service.ApplyWithPreparation(ctx, preparation, "provider", []byte(linkUS), 10, "main", func(nodes []catalog.Node) (string, error) {
+		cancel()
+		return firstNode(nodes)
+	})
+	current, _, loadErr := store.Current()
+	if !errors.Is(err, context.Canceled) || loadErr != nil || current != first.GenerationID || runtime.calls != 1 {
+		t.Fatalf("canceled preparation changed the working catalog: %v, %v", err, loadErr)
+	}
+
+	preparation, cancel = context.WithCancel(ctx)
+	defer cancel()
+	runtime.afterSwitch = cancel
+	updated, err := service.ApplyWithPreparation(ctx, preparation, "provider", []byte(linkUS), 10, "main", firstNode)
+	current, _, loadErr = store.Current()
+	if err != nil || loadErr != nil || current != updated.GenerationID || current == first.GenerationID || runtime.calls != 2 {
+		t.Fatalf("late preparation cancellation interrupted publication: %v, %v", err, loadErr)
+	}
+}
+
 func TestApplyPublishesAfterSwitchAndPreservesOtherProvider(t *testing.T) {
 	store := generation.Store{Root: t.TempDir()}
 	runtime := &fakeRuntime{previousTag: "block"}

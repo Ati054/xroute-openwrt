@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/Ati054/xroute-openwrt/internal/health"
 	"github.com/Ati054/xroute-openwrt/internal/rulesets"
 	"github.com/Ati054/xroute-openwrt/internal/selection"
+	"github.com/Ati054/xroute-openwrt/internal/subscription"
 	"github.com/Ati054/xroute-openwrt/internal/xray"
 )
 
@@ -39,12 +41,17 @@ type Config struct {
 	DNSDirectURL         string
 	DNSPort              int
 	Subscriptions        []Subscription
+	Cascades             []Cascade   `json:",omitempty"`
+	SystemVPNs           []SystemVPN `json:",omitempty"`
 	RuleGroups           []xray.RouteRule
+	RuleFeeds            map[string]string `json:",omitempty"`
 	Base                 xray.BaseConfig
 	Policies             []Policy
 }
 
 type Subscription struct {
+	Kind          string
+	InputRef      string // Digest only; manual URI/profile bytes stay in private storage.
 	UpdateTime    string
 	ID            string
 	URL           string
@@ -55,14 +62,21 @@ type Subscription struct {
 }
 
 type Policy struct {
-	ID             string
-	Mode           string
-	SelectionOrder []string
-	NodeFilter     selection.Filter
-	RuleRefs       []string
-	WANFallback    bool // Derived from referenced rules; no route-list setting.
-	SourceCIDRs    []string
-	Health         health.Policy
+	ID                   string
+	Mode                 string
+	ConnectionTarget     string           `json:",omitempty"`
+	BackupConnection     string           `json:",omitempty"`
+	BackupSelectionOrder []string         `json:",omitempty"`
+	BackupNodeFilter     selection.Filter `json:",omitzero"`
+	BackupMode           string           `json:",omitempty"`
+	SelectionOrder       []string
+	NodeFilter           selection.Filter
+	RuleRefs             []string
+	WANFallback          bool // Derived from referenced rules; no route-list setting.
+	EgressPool           bool `json:",omitzero"`
+	SourceCIDRs          []string
+	SourceMACs           []string `json:",omitempty"`
+	Health               health.Policy
 }
 
 func UCIGet(ctx context.Context, key string) (string, error) {
@@ -195,12 +209,23 @@ func readUCI(ctx context.Context, get Getter) (Config, error) {
 			value, _ := get(ctx, section+key)
 			return strings.TrimSpace(value)
 		}
-		source := Subscription{ID: strings.TrimSpace(id), URL: readSource("url"), UpdateMode: readSource("update_mode"), FetchVia: readSource("fetch_via")}
+		source := Subscription{ID: strings.TrimSpace(id), Kind: readSource("kind"), InputRef: readSource("input_ref"), URL: readSource("url"), UpdateMode: readSource("update_mode"), FetchVia: readSource("fetch_via")}
 		key := strings.ToLower(source.ID)
 		if !sourceNamePattern.MatchString(source.ID) || seenSources[key] {
 			return Config{}, fmt.Errorf("subscription %d has invalid or duplicate ID", index+1)
 		}
 		seenSources[key] = true
+		if source.Kind != "" && source.Kind != "subscription" && source.Kind != "manual" {
+			return Config{}, fmt.Errorf("source %q has invalid kind", source.ID)
+		}
+		if source.Kind == "manual" {
+			if source.URL != "" || !subscription.InputRef(source.InputRef).Valid() {
+				return Config{}, fmt.Errorf("source %q has invalid private input reference", source.ID)
+			}
+			source.UpdateMode = "manual"
+		} else if source.InputRef != "" {
+			return Config{}, fmt.Errorf("subscription %q cannot also contain a manual input", source.ID)
+		}
 		if source.UpdateMode == "" {
 			source.UpdateMode = "automatic"
 		}
@@ -223,10 +248,28 @@ func readUCI(ctx context.Context, get Getter) (Config, error) {
 			return Config{}, fmt.Errorf("subscription %q update interval: %w", source.ID, err)
 		}
 		source.MaxNodes = 0
-		if err := validateSubscriptionURL(source.URL); err != nil {
+		if err := validateSubscriptionURL(source.URL); source.Kind != "manual" && err != nil {
 			return Config{}, fmt.Errorf("subscription %q: %w", source.ID, err)
 		}
 		config.Subscriptions = append(config.Subscriptions, source)
+	}
+	cascades, err := readCascades(ctx, get)
+	if err != nil {
+		return Config{}, err
+	}
+	config.Cascades = cascades
+	config.SystemVPNs, err = readSystemVPNs(ctx, get)
+	if err != nil {
+		return Config{}, err
+	}
+	for i, c := range config.Cascades {
+		if systemVPNID.MatchString(c.Transit) && !knownSystemVPN(c.Transit, config.SystemVPNs) {
+			return Config{}, fmt.Errorf("cascade %d references an unknown system VPN", i+1)
+		}
+		if source, pooled := strings.CutPrefix(c.Transit, CascadeSubscriptionPrefix); pooled &&
+			!slices.ContainsFunc(config.Subscriptions, func(sub Subscription) bool { return sub.ID == source }) {
+			return Config{}, fmt.Errorf("cascade %d references an unknown entry subscription", i+1)
+		}
 	}
 	if len(config.Subscriptions) == 0 && config.SubscriptionURL != "" {
 		config.Subscriptions = []Subscription{{ID: config.ProviderID, URL: config.SubscriptionURL, UpdateMode: config.UpdateMode, UpdateSeconds: config.UpdateSeconds, MaxNodes: config.MaxNodes, FetchVia: "proxy-first"}}
@@ -274,6 +317,7 @@ func readUCI(ctx context.Context, get Getter) (Config, error) {
 		return Config{}, fmt.Errorf("shared latency improvement: %w", err)
 	}
 	ruleByID := map[string]xray.RouteRule{}
+	inheritRuleOutage := map[string]bool{}
 	for index := 0; index < 128; index++ {
 		section := fmt.Sprintf("resproxy.@rule[%d].", index)
 		id, sectionErr := get(ctx, section+"id")
@@ -289,7 +333,25 @@ func readUCI(ctx context.Context, get Getter) (Config, error) {
 			Name: readRule("name"), Network: readRule("network"),
 			Protocols: strings.Fields(readRule("protocols")), Inbounds: strings.Fields(readRule("inbounds")),
 			Ports:   readRule("ports"),
-			Country: readRule("country"), ServicePacks: strings.Fields(readRule("service_packs"))}
+			Country: readRule("country"), ServicePacks: canonicalServicePacks(strings.Fields(readRule("service_packs")))}
+		if rule.ProxyOutageAction == "inherit" {
+			inheritRuleOutage[rule.ID] = true
+			rule.ProxyOutageAction, rule.OutageAction = "", ""
+		}
+		if address := readRule("list_url"); address != "" {
+			key, err := rulesets.ExternalKey(address)
+			if err != nil {
+				return Config{}, fmt.Errorf("rule group %d: %w", index+1, err)
+			}
+			if config.RuleFeeds == nil {
+				config.RuleFeeds = make(map[string]string)
+			}
+			config.RuleFeeds[key] = address
+			if len(config.RuleFeeds) > rulesets.MaxExternalLists {
+				return Config{}, errors.New("too many external rule lists")
+			}
+			rule.ExternalKey = key
+		}
 		for i, raw := range rule.Domains {
 			value, err := xray.NormalizeRuleDomain(raw)
 			if err != nil {
@@ -332,19 +394,16 @@ func readUCI(ctx context.Context, get Getter) (Config, error) {
 		config.RuleGroups = append(config.RuleGroups, rule)
 	}
 	config.Base.Policies = nil
-	for index := 0; index < 8; index++ {
-		section := fmt.Sprintf("resproxy.@policy[%d].", index)
-		id, err := get(ctx, section+"id")
-		if err != nil || strings.TrimSpace(id) == "" {
-			break
-		}
+	readSelector := func(section, id string, allowWAN bool) (Policy, error) {
+		var err error
 		readPolicy := func(key string) string {
 			value, _ := get(ctx, section+key)
 			return strings.TrimSpace(value)
 		}
 		policy := Policy{
 			ID: strings.TrimSpace(id), Mode: readPolicy("mode"),
-			SelectionOrder: strings.Fields(readPolicy("selection_order")),
+			ConnectionTarget: readPolicy("connection_target"),
+			SelectionOrder:   strings.Fields(readPolicy("selection_order")),
 			NodeFilter: selection.Filter{
 				Subscription: readPolicy("selection_source"), Countries: strings.Fields(readPolicy("selection_countries")),
 				Protocols: strings.Fields(readPolicy("selection_protocols")), Include: readPolicy("selection_include"), Exclude: readPolicy("selection_exclude"),
@@ -352,41 +411,37 @@ func readUCI(ctx context.Context, get Getter) (Config, error) {
 			RuleRefs:    strings.Fields(readPolicy("rule_refs")),
 			SourceCIDRs: strings.Fields(readPolicy("source_cidrs")),
 		}
-		seenRules := map[string]bool{}
-		if err := policy.NodeFilter.Validate(); err != nil {
-			return Config{}, fmt.Errorf("policy %q filter: %w", policy.ID, err)
-		}
-		orderedRules := make([]xray.RouteRule, 0, len(policy.RuleRefs))
-		for _, ref := range policy.RuleRefs {
-			rule, exists := ruleByID[ref]
-			if !exists || seenRules[ref] {
-				return Config{}, fmt.Errorf("policy %q has unknown or duplicate rule group %q", policy.ID, ref)
+		for _, raw := range strings.Fields(readPolicy("source_macs")) {
+			mac, err := capture.NormalizeSourceMAC(raw)
+			if err != nil {
+				return Policy{}, fmt.Errorf("policy %q: %w", policy.ID, err)
 			}
-			seenRules[ref] = true
-			orderedRules = append(orderedRules, rule)
+			policy.SourceMACs = append(policy.SourceMACs, mac)
 		}
-		basePolicy := xray.BasePolicy{ID: policy.ID, Rules: orderedRules}
-		if _, err := basePolicy.ProxyOutageBehavior(); err != nil {
-			return Config{}, err
+		if policy.ConnectionTarget != "" && !(allowWAN && policy.ConnectionTarget == "wan") &&
+			!knownCascade(policy.ConnectionTarget, config.Cascades) && !knownSystemVPN(policy.ConnectionTarget, config.SystemVPNs) {
+			return Policy{}, fmt.Errorf("policy %q references an unknown connection path", policy.ID)
 		}
-		policy.WANFallback = basePolicy.HasWANFallback()
+		if err := policy.NodeFilter.Validate(); err != nil {
+			return Policy{}, fmt.Errorf("policy %q filter: %w", policy.ID, err)
+		}
 		if policy.Mode == "" {
 			policy.Mode = "best"
 		}
 		if policy.Mode != "best" && policy.Mode != "priority" {
-			return Config{}, fmt.Errorf("policy %q has invalid mode", policy.ID)
+			return Policy{}, fmt.Errorf("policy %q has invalid mode", policy.ID)
 		}
 		policy.Health.ActiveLivenessSeconds, err = integer(read("active_liveness_seconds"), 3, 2, 30)
 		if err != nil {
-			return Config{}, fmt.Errorf("availability interval: %w", err)
+			return Policy{}, fmt.Errorf("availability interval: %w", err)
 		}
 		policy.Health.ActiveCheckSeconds, err = integer(read("active_check_seconds"), 60, 1, 3600)
 		if err != nil {
-			return Config{}, fmt.Errorf("latency interval: %w", err)
+			return Policy{}, fmt.Errorf("latency interval: %w", err)
 		}
 		policy.Health.ProbeBatchSize, err = integer(read("probe_batch_size"), 10, 0, 64)
 		if err != nil {
-			return Config{}, fmt.Errorf("probe budget: %w", err)
+			return Policy{}, fmt.Errorf("probe budget: %w", err)
 		}
 		if policy.Health.ProbeBatchSize == 0 {
 			policy.Health.ProbeBatchSize = 10
@@ -399,13 +454,203 @@ func readUCI(ctx context.Context, get Getter) (Config, error) {
 		}
 		policy.Health.SwitchImprovementMS, err = integer(improvement, 50, 0, 30000)
 		if err != nil {
-			return Config{}, fmt.Errorf("policy %q latency improvement: %w", policy.ID, err)
+			return Policy{}, fmt.Errorf("policy %q latency improvement: %w", policy.ID, err)
 		}
+		return policy, nil
+	}
+	poolUsage := map[string]bool{}
+	for index := 0; index < 8; index++ {
+		section := fmt.Sprintf("resproxy.@policy[%d].", index)
+		id, err := get(ctx, section+"id")
+		if err != nil || strings.TrimSpace(id) == "" {
+			break
+		}
+		policy, err := readSelector(section, id, true)
+		if err != nil {
+			return Config{}, err
+		}
+		rawMode, _ := get(ctx, section+"routing_mode")
+		routingMode := strings.TrimSpace(rawMode)
+		if routingMode != "" && routingMode != "custom" && routingMode != "selected" && routingMode != "except" {
+			return Config{}, fmt.Errorf("policy %q has an invalid routing mode", policy.ID)
+		}
+		if len(policy.RuleRefs) == 0 && (routingMode == "selected" || routingMode == "except") {
+			legacyRefs, _ := get(ctx, section+"rules")
+			policy.RuleRefs = strings.Fields(legacyRefs)
+		}
+		rawFailure, _ := get(ctx, section+"proxy_failure")
+		proxyFailure := strings.TrimSpace(rawFailure)
+		unmatched, _ := get(ctx, section+"default_egress")
+		defaultPool := ""
+		if poolIDPattern.MatchString(unmatched) && (routingMode == "" || routingMode == "custom") {
+			defaultPool = unmatched
+		} else if unmatched != "" && unmatched != "wan" && unmatched != "proxy" {
+			return Config{}, fmt.Errorf("policy %q has an invalid default exit", policy.ID)
+		}
+		var defaultPoolWAN bool
+		if defaultPool != "" {
+			action, _ := get(ctx, section+"default_pool_failure")
+			switch action {
+			case "wan":
+				defaultPoolWAN = true
+			case "", "block":
+			default:
+				return Config{}, fmt.Errorf("policy %q has an invalid default pool failure action", policy.ID)
+			}
+		}
+		unmatchedWAN := routingMode == "selected" || (routingMode == "" || routingMode == "custom") && unmatched == "wan"
+		directWAN := policy.ConnectionTarget == "wan"
+		if directWAN {
+			// Use the existing direct route decisions. The saved selector is
+			// still available when the user switches the profile back to proxy.
+			policy.ConnectionTarget = ""
+			policy.SelectionOrder = nil
+			policy.NodeFilter = selection.Filter{}
+			unmatchedWAN = defaultPool == ""
+			proxyFailure = "block"
+		} else {
+			policy.BackupConnection, _ = get(ctx, section+"backup_connection")
+			policy.BackupConnection = strings.TrimSpace(policy.BackupConnection)
+			if source, ok := strings.CutPrefix(policy.BackupConnection, "subscription:"); ok {
+				known := slices.ContainsFunc(config.Subscriptions, func(sub Subscription) bool { return sub.ID == source })
+				if !known || policy.ConnectionTarget == "" && source == policy.NodeFilter.Subscription {
+					return Config{}, fmt.Errorf("policy %q needs a different configured subscription as backup", policy.ID)
+				}
+				readBackup := func(key string) string {
+					value, _ := get(ctx, section+"backup_"+key)
+					return strings.TrimSpace(value)
+				}
+				if order := readBackup("selection_order"); order != "" {
+					policy.BackupSelectionOrder = strings.Fields(order)
+				}
+				policy.BackupMode = readBackup("mode")
+				if policy.BackupMode != "" && policy.BackupMode != "best" && policy.BackupMode != "priority" {
+					return Config{}, fmt.Errorf("policy %q has invalid backup mode", policy.ID)
+				}
+				policy.BackupNodeFilter = selection.Filter{
+					Countries: strings.Fields(readBackup("selection_countries")), Protocols: strings.Fields(readBackup("selection_protocols")),
+					Include: readBackup("selection_include"), Exclude: readBackup("selection_exclude"),
+				}
+				if _, _, err := selection.Candidates(nil, policy.BackupSelectionOrder, policy.BackupNodeFilter); err != nil {
+					return Config{}, fmt.Errorf("policy %q backup selection: %w", policy.ID, err)
+				}
+			} else if backup := policy.BackupConnection; backup != "" && (backup == policy.ConnectionTarget ||
+				!knownCascade(backup, config.Cascades) && !knownSystemVPN(backup, config.SystemVPNs)) {
+				return Config{}, fmt.Errorf("policy %q needs a different configured connection as backup", policy.ID)
+			}
+		}
+		seenRules := map[string]bool{}
+		inheritAttachmentOutage := map[string]bool{}
+		orderedRules := make([]xray.RouteRule, 0, len(policy.RuleRefs))
+		for _, ref := range policy.RuleRefs {
+			ruleID, poolID, attached := strings.Cut(ref, "@")
+			poolID, fallback, hasFallback := strings.Cut(poolID, "@")
+			rule, exists := ruleByID[ruleID]
+			override := poolID
+			switch override {
+			case "wan":
+				rule.Action, poolID = "direct", ""
+			case "proxy":
+				rule.Action, poolID = "proxy", ""
+			case "block":
+				rule.Action, poolID = "block", ""
+			default:
+				if explicit, ok := strings.CutPrefix(poolID, "proxy:"); ok {
+					rule.Action, poolID = "proxy", explicit
+				}
+			}
+			noPool := override == "wan" || override == "proxy" || override == "block"
+			outageOverride := ""
+			if poolID != "" && rule.Action == "proxy" {
+				switch fallback {
+				case "wan", "block":
+					outageOverride, fallback, hasFallback = fallback, "", false
+				case "list@wan", "list@block":
+					outageOverride, fallback = strings.TrimPrefix(fallback, "list@"), "list"
+				}
+			}
+			tryProfile := poolID != "" && (fallback == "list" || fallback == "list@inherit")
+			inheritOutage := (fallback == "inherit" && (noPool || poolID != "" && rule.Action == "proxy")) ||
+				(fallback == "list@inherit" && tryProfile)
+			if !exists || seenRules[ruleID] ||
+				attached && !noPool && (poolID == "" || rule.Action != "proxy") ||
+				hasFallback && !tryProfile && !inheritOutage {
+				return Config{}, fmt.Errorf("policy %q has invalid or duplicate rule reference %q", policy.ID, ref)
+			}
+			switch routingMode {
+			case "selected":
+				// Selected routes retain explicit WAN and block actions.
+				poolID = ""
+			case "except":
+				rule.Action, poolID = "direct", ""
+			}
+			if directWAN && poolID == "" && rule.Action == "proxy" {
+				rule.Action = "direct"
+			}
+			if inheritOutage {
+				// A relocated rule follows the destination without rewriting the
+				// shared rule definition or its assignments in other profiles.
+				inheritAttachmentOutage[ruleID] = true
+				rule.ProxyOutageAction, rule.OutageAction = "", ""
+			} else if proxyFailure != "" && poolID == "" {
+				// Old per-match fallbacks cannot override an explicit profile choice.
+				rule.OutageAction = ""
+			}
+			if poolID != "" {
+				rule.PoolID = poolID
+				rule.FallbackToList = tryProfile && !directWAN
+				if outageOverride != "" {
+					rule.OutageAction = outageOverride
+					rule.ProxyOutageAction = ""
+				}
+			}
+			seenRules[ruleID] = true
+			orderedRules = append(orderedRules, rule)
+		}
+		if (routingMode == "selected" || routingMode == "except") && proxyFailure == "" {
+			// Simple modes send the applicable proxy rules through one selector.
+			// Keep an older explicit block when merging exits with different fallback behavior.
+			proxyFailure = "block"
+			for _, rule := range orderedRules {
+				if rule.ProxyOutageAction == "block" || rule.OutageAction == "block" {
+					proxyFailure = "block"
+					break
+				}
+				if rule.ProxyOutageAction == "wan" || rule.OutageAction == "wan" {
+					proxyFailure = "wan"
+				}
+			}
+			for i := range orderedRules {
+				orderedRules[i].OutageAction = ""
+			}
+		}
+		deviceRules, _ := get(ctx, section+"device_rules")
+		if deviceRules == "1" && len(policy.SourceCIDRs)+len(policy.SourceMACs) == 0 {
+			return Config{}, fmt.Errorf("device rule %q needs a client address", policy.ID)
+		}
+		useCommon := deviceRules == "1" && unmatched == ""
+		basePolicy := xray.BasePolicy{ID: policy.ID, SourceCIDRs: policy.SourceCIDRs, SourceMACs: policy.SourceMACs, Rules: orderedRules, DeviceRules: useCommon,
+			UnmatchedWAN: unmatchedWAN || useCommon, DefaultPool: defaultPool, DefaultPoolWAN: defaultPoolWAN, ProxyFailure: proxyFailure}
+		outage, err := basePolicy.ProxyOutageBehavior()
+		if err != nil {
+			return Config{}, err
+		}
+		for i := range basePolicy.Rules {
+			rule := &basePolicy.Rules[i]
+			if rule.PoolID == "" {
+				continue
+			}
+			if inheritRuleOutage[rule.ID] || inheritAttachmentOutage[rule.ID] {
+				rule.ProxyOutageAction = outage
+			}
+			poolUsage[rule.PoolID] = poolUsage[rule.PoolID] || rule.AllowsPoolWAN()
+		}
+		if defaultPool != "" {
+			poolUsage[defaultPool] = poolUsage[defaultPool] || defaultPoolWAN
+		}
+		policy.WANFallback = basePolicy.HasWANFallback()
 		config.Policies = append(config.Policies, policy)
-		config.Base.Policies = append(config.Base.Policies, xray.BasePolicy{
-			ID: policy.ID, SourceCIDRs: policy.SourceCIDRs,
-			Rules: orderedRules,
-		})
+		config.Base.Policies = append(config.Base.Policies, basePolicy)
 	}
 	if len(config.Policies) == 0 {
 		if config.Enabled && config.RouteEnabled {
@@ -432,12 +677,72 @@ func readUCI(ctx context.Context, get Getter) (Config, error) {
 		config.Policies = []Policy{fallback}
 		config.Base.Policies = []xray.BasePolicy{{ID: "main"}}
 	}
-	config.Base.DefaultPolicy = config.Policies[0].ID
-	// Explicit device lists override the unscoped list regardless of UCI order.
-	for _, policy := range config.Policies {
-		if len(policy.SourceCIDRs) == 0 {
-			config.Base.DefaultPolicy = policy.ID
+	seenPools := map[string]bool{}
+	for index := 0; index <= xray.MaxEgressPools; index++ {
+		section := fmt.Sprintf("resproxy.@pool[%d].", index)
+		id, err := get(ctx, section+"id")
+		if err != nil {
 			break
+		}
+		id = strings.TrimSpace(id)
+		if index == xray.MaxEgressPools || !poolIDPattern.MatchString(id) || seenPools[id] {
+			return Config{}, errors.New("invalid or duplicate egress pool, or too many pools")
+		}
+		seenPools[id] = true
+		wan, used := poolUsage[id]
+		if !used {
+			continue
+		}
+		pool, err := readSelector(section, id, false)
+		if err != nil {
+			return Config{}, err
+		}
+		if len(pool.SourceCIDRs)+len(pool.SourceMACs)+len(pool.RuleRefs) != 0 {
+			return Config{}, errors.New("egress pools cannot assign clients or contain rules")
+		}
+		pool.EgressPool, pool.WANFallback = true, wan
+		config.Policies = append(config.Policies, pool)
+		config.Base.Policies = append(config.Base.Policies, xray.BasePolicy{ID: id, EgressPool: true, PoolWAN: wan})
+		delete(poolUsage, id)
+	}
+	if len(poolUsage) != 0 {
+		return Config{}, errors.New("a route list references an unknown egress pool")
+	}
+	config.Base.DefaultPolicy = config.Policies[0].ID
+	config.Base.PackagePolicy = strings.TrimSpace(read("package_policy"))
+	// Explicit device lists override the unscoped list regardless of UCI order.
+	hasDefault := false
+	for _, policy := range config.Base.Policies {
+		if !policy.EgressPool && !policy.Scoped() {
+			config.Base.DefaultPolicy = policy.ID
+			hasDefault = true
+			break
+		}
+	}
+	if target, direct := strings.CutPrefix(config.Base.PackagePolicy, "path:"); direct {
+		id := "xroute-packages"
+		for slices.ContainsFunc(config.Policies, func(policy Policy) bool { return policy.ID == id }) {
+			id += "-x"
+		}
+		policy := Policy{ID: id, Mode: "priority", Health: config.Policies[0].Health}
+		if source, isSource := strings.CutPrefix(target, "subscription:"); isSource {
+			if !slices.ContainsFunc(config.Subscriptions, func(sub Subscription) bool { return sub.ID == source }) {
+				return Config{}, errors.New("system packages reference an unknown source")
+			}
+			policy.SelectionOrder = []string{"all:*"}
+			policy.NodeFilter.Subscription = source
+		} else {
+			if !knownCascade(target, config.Cascades) && !knownSystemVPN(target, config.SystemVPNs) {
+				return Config{}, errors.New("system packages reference an unknown connection path")
+			}
+			policy.ConnectionTarget = target
+		}
+		config.Policies = append(config.Policies, policy)
+		config.Base.Policies = append(config.Base.Policies, xray.BasePolicy{ID: id, PackageOnly: true, ProxyFailure: "block"})
+	}
+	for i := 8; i < len(config.Base.Policies); i++ {
+		if config.DNSPort == config.Base.DNSPolicyBasePort+i {
+			return Config{}, errors.New("LAN DNS port overlaps an additional Xray policy")
 		}
 	}
 	if err := config.Base.Validate(); err != nil {
@@ -445,12 +750,14 @@ func readUCI(ctx context.Context, get Getter) (Config, error) {
 	}
 	// Without an explicit all-device list, leave unmatched clients on their
 	// normal WAN path instead of treating the first scoped list as global.
-	for _, policy := range config.Policies {
-		if len(policy.SourceCIDRs) == 0 {
-			config.Capture.ClientCIDRs = nil
-			break
+	config.Capture.SourceScopes = config.Base.SourceProfileScopes()
+	config.Capture.OnlyScoped = !hasDefault && len(config.Capture.SourceScopes) != 0
+	if !hasDefault && len(config.Capture.SourceScopes) == 0 {
+		for _, policy := range config.Base.Policies {
+			if !policy.EgressPool {
+				config.Capture.ClientCIDRs = append(config.Capture.ClientCIDRs, policy.SourceCIDRs...)
+			}
 		}
-		config.Capture.ClientCIDRs = append(config.Capture.ClientCIDRs, policy.SourceCIDRs...)
 	}
 	if config.SubscriptionURL != "" {
 		if err := validateSubscriptionURL(config.SubscriptionURL); err != nil {
@@ -459,6 +766,8 @@ func readUCI(ctx context.Context, get Getter) (Config, error) {
 	}
 	return config, nil
 }
+
+var poolIDPattern = regexp.MustCompile(`^pool-[a-z0-9-]{1,24}$`)
 
 func validateSubscriptionURL(raw string) error {
 	parsed, err := url.Parse(raw)

@@ -10,6 +10,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
+	"syscall"
 
 	"github.com/Ati054/xroute-openwrt/internal/capture"
 	"github.com/Ati054/xroute-openwrt/internal/settings"
@@ -132,6 +134,14 @@ func RenderBootstrapCapture(input CaptureRestoreInput) (string, error) {
 	return renderCapturePolicy(context.Background(), input, "guard", false)
 }
 
+func RenderTransitionCapture(ctx context.Context, input CaptureRestoreInput, discover bool) (string, error) {
+	input.Scopes = slices.Clone(input.Scopes)
+	for i := range input.Scopes {
+		input.Scopes[i].AllowWAN = false
+	}
+	return renderCapturePolicy(ctx, input, "transition", discover)
+}
+
 func renderCapturePolicy(ctx context.Context, input CaptureRestoreInput, mode string, discover bool) (string, error) {
 	if !input.Enabled || !input.RouteEnabled || input.OwnerPID != 0 {
 		return "", errors.New("invalid capture recovery input")
@@ -156,6 +166,11 @@ func captureIntent(config settings.Config) bool {
 	}
 	if len(config.Subscriptions) > 0 {
 		return true
+	}
+	for _, policy := range config.Policies {
+		if (policy.ConnectionTarget != "" || policy.BackupConnection != "") && len(config.SystemVPNs) > 0 {
+			return true
+		}
 	}
 	for _, policy := range config.Base.Policies {
 		if len(policy.Rules) > 0 {
@@ -193,7 +208,7 @@ func captureIntentWithHistory(config settings.Config, paths Paths) (bool, error)
 	return true, nil
 }
 
-func bootstrapCapture(ctx context.Context, config settings.Config, paths Paths) error {
+func installCaptureGuard(ctx context.Context, config settings.Config, paths Paths, operation string) error {
 	input, err := ReadCaptureRecovery(paths)
 	if errors.Is(err, os.ErrNotExist) {
 		if !captureIntent(config) {
@@ -211,7 +226,7 @@ func bootstrapCapture(ctx context.Context, config settings.Config, paths Paths) 
 	if err != nil {
 		return err
 	}
-	return setFirewall(ctx, "bootstrap", input.Interface, input.Port, 0, input.Policy, body)
+	return setFirewall(ctx, operation, input.Interface, input.Port, 0, input.Policy, body)
 }
 
 // Boot protection has no dependency on netifd/rpcd or a running core. Only
@@ -221,11 +236,16 @@ func BootstrapCapture(ctx context.Context, config settings.Config, paths Paths) 
 		return nil
 	}
 	lock, err := acquireController(paths)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		// The controller or a concurrent bootstrap already owns capture.
+		// APK postinst may invoke the early boot service on a running router.
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	return withCaptureLifecycle(ctx, paths, func() error { return bootstrapCapture(ctx, config, paths) })
+	return withCaptureLifecycle(ctx, paths, func() error { return installCaptureGuard(ctx, config, paths, "bootstrap") })
 }
 
 func applyCaptureRecovery(ctx context.Context, paths Paths) error {

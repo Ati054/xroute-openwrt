@@ -3,6 +3,7 @@ package conf
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -26,6 +27,9 @@ type WireGuardPeerConfig struct {
 }
 
 func (c *WireGuardPeerConfig) Build() (*wireguard.PeerConfig, error) {
+	if c == nil {
+		return nil, errors.New("empty WireGuard peer")
+	}
 	var err error
 	config := new(wireguard.PeerConfig)
 
@@ -69,6 +73,11 @@ type WireGuardConfig struct {
 }
 
 func (c *WireGuardConfig) Build() (proto.Message, error) {
+	for _, resolver := range c.DNS {
+		if _, err := netip.ParseAddr(resolver); err != nil {
+			return nil, errors.New("invalid WireGuard remote DNS address")
+		}
+	}
 	config := new(wireguard.DeviceConfig)
 
 	var err error
@@ -152,9 +161,8 @@ func ParseWireGuardKey(str string) (string, error) {
 	} else {
 		dat, err = base64.RawURLEncoding.DecodeString(str)
 	}
-	if err == nil {
-		return hex.EncodeToString(dat), nil
+	if err != nil || len(dat) != 32 {
+		return "", errors.New("invalid WireGuard key length or encoding")
 	}
-
-	return "", errors.New("failed to deserialize key").Base(err)
+	return hex.EncodeToString(dat), nil
 }

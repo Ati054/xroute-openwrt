@@ -1,0 +1,11 @@
+{%
+	http.header('Cache-Control', 'no-store');
+	http.header('Content-Type', 'application/json');
+	http.header('X-Content-Type-Options', 'nosniff');
+	http.write(sprintf('%J', {
+		session: ctx.authsession,
+		token: ctx.authtoken,
+		user: ctx.authuser,
+		writable: !dispatched.readonly
+	}));
+-%}

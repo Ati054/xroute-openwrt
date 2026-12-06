@@ -22,6 +22,53 @@ type closeHandler struct{}
 
 func (closeHandler) HandleConnection(conn net.Conn, _ net.Destination) { conn.Close() }
 
+func TestWireGuardTCPKeepsPackageHostnameAndRecoversFromBlackholeIPv6(t *testing.T) {
+	const host = "packages.example.test"
+	v6Stopped := make(chan struct{})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	network := &Net{cache: cache{running: true, m: map[string]entry{
+		host: {saddr: []string{"2001:db8::1", "192.0.2.1"}, deadline: time.Now().Add(time.Minute)},
+	}}}
+	network.DialContextTCPAddrPort = func(ctx context.Context, candidate netip.AddrPort) (gonet.Conn, error) {
+		if candidate.Addr().Is6() {
+			<-ctx.Done()
+			close(v6Stopped)
+			return nil, ctx.Err()
+		}
+		if candidate != netip.MustParseAddrPort("192.0.2.1:443") {
+			return nil, errors.New("unexpected package destination")
+		}
+		client, peer := gonet.Pipe()
+		go func() { defer peer.Close(); _, _ = io.WriteString(peer, "repository") }()
+		return client, nil
+	}
+	before := time.Now()
+	stream, err := network.DialContext(ctx, "tcp", host+":443")
+	if err != nil || time.Since(before) > time.Second {
+		t.Fatal("unroutable IPv6 stalled the working IPv4 destination", err)
+	}
+	defer stream.Close()
+	if message, err := io.ReadAll(stream); err != nil || string(message) != "repository" {
+		t.Fatal("the winning socket did not remain usable", err)
+	}
+	select {
+	case <-v6Stopped:
+	case <-ctx.Done():
+		t.Fatal("the losing IPv6 attempt was not canceled")
+	}
+	// A caller that requires IPv6 must never be silently routed to IPv4.
+	network.DialContextTCPAddrPort = func(_ context.Context, candidate netip.AddrPort) (gonet.Conn, error) {
+		if candidate.Addr().Is4() {
+			t.Fatal("an explicit IPv6 request used IPv4")
+		}
+		return nil, io.EOF
+	}
+	if _, err := network.DialContext(ctx, "tcp6", host+":443"); !errors.Is(err, io.EOF) {
+		t.Fatal("the explicit IPv6 result was not preserved", err)
+	}
+}
+
 // onesSum is the Internet checksum of b on top of initial, not inverted.
 func onesSum(b []byte, initial uint32) uint16 {
 	sum := initial

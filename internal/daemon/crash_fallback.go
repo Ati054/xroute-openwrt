@@ -127,23 +127,43 @@ func markCrashReady(paths Paths, now crashStamp) error {
 func EmergencyPolicies(config settings.Config) ([]capture.EmergencyPolicy, error) {
 	policies := make([]capture.EmergencyPolicy, 0, len(config.Base.Policies)+1)
 	var common *capture.EmergencyPolicy
+	var deviceScopes []int
 	for _, p := range config.Base.Policies {
+		if p.EgressPool {
+			continue
+		}
 		behavior, err := p.ProxyOutageBehavior()
 		if err != nil {
 			return nil, err
 		}
-		scope := capture.EmergencyPolicy{SourceCIDRs: p.SourceCIDRs, AllowWAN: behavior == "wan"}
-		if len(scope.SourceCIDRs) > 0 {
+		scope := capture.EmergencyPolicy{SourceCIDRs: p.SourceCIDRs, SourceMACs: p.SourceMACs, AllowWAN: behavior == "wan"}
+		for _, rule := range p.RulesWithDefaultPool() {
+			if rule.Action == "block" || rule.PoolID != "" && !rule.AllowsPoolWAN() {
+				// Kernel-only recovery cannot recover the rule's domain match.
+				scope.AllowWAN = false
+				break
+			}
+		}
+		if p.Scoped() {
+			if p.DeviceRules {
+				deviceScopes = append(deviceScopes, len(policies))
+			}
 			policies = append(policies, scope)
 		}
 		if p.ID == config.Base.DefaultPolicy {
 			copy := scope
 			copy.SourceCIDRs = nil
+			copy.SourceMACs = nil
 			common = &copy
 		}
 	}
 	if common == nil {
 		return nil, errors.New("missing emergency default policy")
+	}
+	if _, hasCommon := config.Base.CommonPolicy(); hasCommon && !common.AllowWAN {
+		for _, index := range deviceScopes {
+			policies[index].AllowWAN = false
+		}
 	}
 	return append(policies, *common), nil
 }

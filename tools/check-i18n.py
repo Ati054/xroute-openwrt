@@ -71,7 +71,7 @@ def check():
         for match in literal.finditer(path.read_text(encoding='utf-8')):
             required.add(ast.literal_eval(match.group(1)))
     menu = json.loads((ROOT / 'files/luci-app-resproxy.json').read_text(encoding='utf-8'))
-    required.update(entry['title'] for entry in menu.values())
+    required.update(entry['title'] for entry in menu.values() if 'title' in entry)
     packs = json.loads((ROOT / 'internal/rulesets/service-packs.json').read_text(encoding='utf-8'))
     required.update(item[field] for item in packs for field in ('name', 'description') if item.get(field))
     assert required <= english.keys(), f'Messages missing from the catalogues: {sorted(required - english.keys())}'

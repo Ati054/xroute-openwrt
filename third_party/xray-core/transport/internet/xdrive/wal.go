@@ -49,6 +49,7 @@ type walWriter struct {
 	sem chan struct{}
 	wg  sync.WaitGroup
 
+	writeMu  sync.Mutex
 	mu       sync.Mutex
 	buf      []byte
 	seq      int64
@@ -71,6 +72,8 @@ func newWALWriter(ctx context.Context, storage Storage, prefix string, p params)
 }
 
 func (w *walWriter) Write(p []byte) (int, error) {
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -81,13 +84,19 @@ func (w *walWriter) Write(p []byte) (int, error) {
 		return 0, io.ErrClosedPipe
 	}
 
-	w.buf = append(w.buf, p...)
-	for len(w.buf) >= w.segmentBytes {
-		if err := w.flushLocked(); err != nil {
-			return 0, err
+	written := 0
+	for len(p) > 0 {
+		n := min(len(p), w.segmentBytes-len(w.buf))
+		w.buf = append(w.buf, p[:n]...)
+		p = p[n:]
+		written += n
+		if len(w.buf) == w.segmentBytes {
+			if err := w.flushLocked(); err != nil {
+				return written, err
+			}
 		}
 	}
-	return len(p), nil
+	return written, nil
 }
 
 func (w *walWriter) flushLoop() {
@@ -132,6 +141,21 @@ func (w *walWriter) flushLocked() error {
 		return w.err
 	}
 
+	// Backpressure must precede allocating a chunk and launching its upload.
+	// Upload failures take w.mu, so release it while waiting for capacity.
+	w.mu.Unlock()
+	select {
+	case w.sem <- struct{}{}:
+	case <-w.ctx.Done():
+		w.mu.Lock()
+		return w.ctx.Err()
+	}
+	w.mu.Lock()
+	if w.err != nil || len(w.buf) == 0 {
+		<-w.sem
+		return w.err
+	}
+
 	n := len(w.buf)
 	if n > w.segmentBytes {
 		n = w.segmentBytes
@@ -157,12 +181,6 @@ func (w *walWriter) flushLocked() error {
 
 func (w *walWriter) upload(seq int64, chunk []byte) {
 	defer w.wg.Done()
-
-	select {
-	case w.sem <- struct{}{}:
-	case <-w.ctx.Done():
-		return
-	}
 	defer func() { <-w.sem }()
 
 	if err := w.storage.Put(w.ctx, objectName(w.prefix, seq, segSuffix), chunk); err != nil {
@@ -176,6 +194,8 @@ func (w *walWriter) upload(seq int64, chunk []byte) {
 }
 
 func (w *walWriter) Close() error {
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
 	w.mu.Lock()
 	if w.closed {
 		w.mu.Unlock()
@@ -183,7 +203,10 @@ func (w *walWriter) Close() error {
 	}
 	w.closed = true
 	for len(w.buf) > 0 && w.err == nil {
-		w.flushLocked()
+		if err := w.flushLocked(); err != nil {
+			w.mu.Unlock()
+			return err
+		}
 	}
 	w.mu.Unlock()
 
@@ -380,6 +403,7 @@ func (r *walReader) nextBatch(pending map[int64]Entry) (batch []Entry, done bool
 func (r *walReader) fetch(batch []Entry) ([][]byte, error) {
 	chunks := make([][]byte, len(batch))
 	failures := make([]error, len(batch))
+	ctx := context.WithValue(r.ctx, maxBodyKey{}, int64(r.receiveLimit()))
 
 	var wg sync.WaitGroup
 	for i, entry := range batch {
@@ -390,7 +414,7 @@ func (r *walReader) fetch(batch []Entry) ([][]byte, error) {
 		wg.Add(1)
 		go func(i int, name string) {
 			defer wg.Done()
-			chunks[i], failures[i] = r.storage.Get(r.ctx, r.prefix+"/"+name)
+			chunks[i], failures[i] = r.storage.Get(ctx, r.prefix+"/"+name)
 		}(i, entry.Name)
 	}
 	wg.Wait()
@@ -398,6 +422,9 @@ func (r *walReader) fetch(batch []Entry) ([][]byte, error) {
 	for i := range batch {
 		if failures[i] != nil {
 			return nil, failures[i]
+		}
+		if len(chunks[i]) > r.receiveLimit() {
+			return nil, errors.New("peer segment exceeds local XDRIVE receive limit")
 		}
 	}
 	return chunks, nil

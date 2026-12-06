@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"io"
+	stdnet "net"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -57,6 +58,10 @@ func init() {
 		if streamSettings, ok := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig); ok && streamSettings.SocketSettings != nil {
 			h.resolveStrategy = streamSettings.SocketSettings.DomainStrategy
 			h.usesDialerProxy = len(streamSettings.SocketSettings.DialerProxy) > 0
+			h.device = streamSettings.SocketSettings.Interface
+		}
+		if len(config.(*Config).InterfaceDns) > 0 && (h.device == "" || h.usesDialerProxy) {
+			return nil, errors.New("interface DNS requires a directly bound socket")
 		}
 		if err := core.RequireFeatures(ctx, func(pm policy.Manager) error {
 			return h.Init(config.(*Config), pm)
@@ -96,12 +101,47 @@ type FinalRule struct {
 }
 
 // Handler handles Freedom connections.
+const XRouteInterfaceDNS = "xroute"
+
+// XRoutePackageInbound guards private destinations after the selected
+// outbound resolves a package proxy request, including through a VPN.
+const XRoutePackageInbound = "resproxy-openwrt-packages"
+
+type InterfaceDNSResolver func(context.Context, string, string) (stdnet.IP, error)
+
+var xrouteInterfaceResolver atomic.Pointer[InterfaceDNSResolver]
+
+func SetXRouteInterfaceDNSResolver(resolver InterfaceDNSResolver) {
+	if resolver == nil {
+		xrouteInterfaceResolver.Store(nil)
+		return
+	}
+	xrouteInterfaceResolver.Store(&resolver)
+}
+
 type Handler struct {
 	policyManager   policy.Manager
 	config          *Config
 	finalRules      []*FinalRule
 	resolveStrategy internet.DomainStrategy
 	usesDialerProxy bool
+	device          string
+}
+
+// UDPPayloadCeiling reports the current UDP limit of a directly bound device.
+func (h *Handler) UDPPayloadCeiling(dest net.Destination) int {
+	if h.device == "" || h.usesDialerProxy {
+		return 0
+	}
+	device, err := net.InterfaceByName(h.device)
+	if err != nil {
+		return 0
+	}
+	address := dest.Address
+	if override := h.config.GetDestinationOverride().GetServer().GetAddress(); isValidAddress(override) {
+		address = override.AsAddress()
+	}
+	return net.UDPPayloadCeiling(device.MTU, address)
 }
 
 func buildFinalRule(config *FinalRuleConfig) (*FinalRule, error) {
@@ -165,6 +205,9 @@ func (r *FinalRule) Apply(network net.Network, address net.Address, port net.Por
 func getDefaultFinalRule(inbound *session.Inbound) *FinalRule {
 	if inbound == nil {
 		return nil
+	}
+	if inbound.Tag == XRoutePackageInbound {
+		return defaultBlockPrivateRule
 	}
 	switch inbound.Name {
 	case "vless-reverse":
@@ -313,12 +356,21 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 
 	input := link.Reader
 	output := link.Writer
+	resolved := destination
+	if len(h.config.InterfaceDns) != 0 && destination.Address.Family().IsDomain() {
+		address, err := lookupInterfaceDNS(ctx, h.device, h.config.InterfaceDns, destination.Address.Domain())
+		if err != nil {
+			return errors.New("failed to open connection to ", destination).Base(err)
+		}
+		resolved.Address = address
+	}
 
 	var conn stat.Connection
 	var blockedDest *net.Destination
 	var blockedRule *FinalRule
 	err := retry.ExponentialBackoff(5, 100).On(func() error {
-		if destination.Address.Family().IsDomain() {
+		chosen := resolved
+		if chosen.Address.Family().IsDomain() {
 			if defaultRule != nil || len(h.finalRules) > 0 {
 				if strategy := h.resolveStrategy; strategy.HasStrategy() {
 					ips, err := internet.LookupForIP(destination.Address.Domain(), strategy, outGateway)
@@ -356,14 +408,14 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 				}
 			}
 		} else {
-			if rule := h.matchFinalRule(destination.Network, destination.Address, destination.Port, defaultRule); rule != nil && rule.action == RuleAction_Block {
-				blockedDest = &destination
+			if rule := h.matchFinalRule(chosen.Network, chosen.Address, chosen.Port, defaultRule); rule != nil && rule.action == RuleAction_Block {
+				blockedDest = &chosen
 				blockedRule = rule
 				return nil
 			}
 		}
 
-		rawConn, err := dialer.Dial(ctx, destination)
+		rawConn, err := dialer.Dial(ctx, chosen)
 		if err != nil {
 			return err
 		}
@@ -413,6 +465,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 			newCancel()
 		}
 	}, plcy.Timeouts.ConnectionIdle)
+	defer timer.SetTimeout(0)
 
 	requestDone := func() error {
 		defer timer.SetTimeout(plcy.Timeouts.DownlinkOnly)
@@ -430,7 +483,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 				writer = buf.NewWriter(conn)
 			}
 		} else {
-			writer = NewPacketWriter(conn, h, defaultRule, UDPOverride, destination, outGateway)
+			writer = NewPacketWriter(ctx, conn, h, defaultRule, UDPOverride, destination, outGateway)
 			if h.config.Noises != nil {
 				errors.LogDebug(ctx, "NOISE", h.config.Noises)
 				writer = &NoisePacketWriter{
@@ -445,6 +498,11 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 
 		if err := buf.Copy(input, writer, buf.UpdateActivity(timer)); err != nil {
 			return errors.New("failed to process request").Base(err)
+		}
+		if destination.Network == net.Network_TCP {
+			if closer, ok := stat.TryUnwrapStatsConn(conn).(interface{ CloseWrite() error }); ok {
+				_ = closer.CloseWrite()
+			}
 		}
 
 		return nil
@@ -559,7 +617,7 @@ func (r *PacketReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
 }
 
 // DialDest means the dial target used in the dialer when creating conn
-func NewPacketWriter(conn net.Conn, h *Handler, defaultRule *FinalRule, UDPOverride net.Destination, DialDest net.Destination, outGateway net.Address) buf.Writer {
+func NewPacketWriter(ctx context.Context, conn net.Conn, h *Handler, defaultRule *FinalRule, UDPOverride net.Destination, DialDest net.Destination, outGateway net.Address) buf.Writer {
 	iConn := conn
 	statConn, ok := iConn.(*stat.CounterConnection)
 	if ok {
@@ -584,6 +642,7 @@ func NewPacketWriter(conn net.Conn, h *Handler, defaultRule *FinalRule, UDPOverr
 			UDPOverride:       UDPOverride,
 			ResolvedUDPAddr:   resolvedUDPAddr,
 			OutGateway:        outGateway,
+			ctx:               ctx,
 		}
 	}
 	return &buf.SequentialWriter{Writer: conn}
@@ -602,6 +661,7 @@ type PacketWriter struct {
 	// So, cache and keep the resolve result
 	ResolvedUDPAddr *utils.TypedSyncMap[string, net.Address]
 	OutGateway      net.Address
+	ctx             context.Context
 }
 
 func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
@@ -623,6 +683,13 @@ func (w *PacketWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 			if b.UDP.Address.Family().IsDomain() {
 				if ip, ok := w.ResolvedUDPAddr.Load(b.UDP.Address.Domain()); ok {
 					b.UDP.Address = ip
+				} else if len(w.Handler.config.InterfaceDns) != 0 {
+					ip, err := lookupInterfaceDNS(w.ctx, w.Handler.device, w.Handler.config.InterfaceDns, b.UDP.Address.Domain())
+					if err != nil {
+						b.Release()
+						continue
+					}
+					b.UDP.Address, _ = w.ResolvedUDPAddr.LoadOrStore(b.UDP.Address.Domain(), ip)
 				} else {
 					shouldUseSystemResolver := true
 					if strategy := w.Handler.resolveStrategy; strategy.HasStrategy() {

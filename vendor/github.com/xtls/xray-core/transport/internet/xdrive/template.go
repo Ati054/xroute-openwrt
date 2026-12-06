@@ -82,7 +82,7 @@ type templateShared struct {
 	tokenExpiry time.Time
 }
 
-func newTemplateStorage(streamSettings *internet.MemoryStreamConfig, config *Config) (*templateStorage, error) {
+func newTemplateStorage(lifetime context.Context, streamSettings *internet.MemoryStreamConfig, config *Config) (*templateStorage, error) {
 	tmpl := &storageTemplate{}
 	if err := json.Unmarshal([]byte(config.Template), tmpl); err != nil {
 		return nil, errors.New("invalid template").Base(err)
@@ -111,10 +111,10 @@ func newTemplateStorage(streamSettings *internet.MemoryStreamConfig, config *Con
 	}
 
 	h1Hosts := new(sync.Map)
-	client := newServiceClient(context.Background(), h1Hosts, streamSettings, driveTimeout, conc)
+	client := newServiceClient(lifetime, h1Hosts, streamSettings, driveTimeout, conc)
 	return &templateStorage{
 		templateShared: &templateShared{
-			conns: newConnPool(config.Xmux, func(connCtx context.Context) *http.Client {
+			conns: newConnPool(lifetime, config.Xmux, func(connCtx context.Context) *http.Client {
 				return newServiceClient(connCtx, h1Hosts, streamSettings, driveTimeout, conc)
 			}),
 			tmpl:        tmpl,
@@ -140,6 +140,7 @@ func (s *templateStorage) session() Storage {
 }
 
 const maxTemplateConcurrency = 256
+const maxTemplateMetadata = 1 << 20
 
 func (s *templateStorage) baseVars() map[string]string {
 	vars := map[string]string{"folder": s.folder}
@@ -294,7 +295,7 @@ func (s *templateStorage) invalidateToken() {
 	s.tokenMu.Unlock()
 }
 
-func (s *templateStorage) do(ctx context.Context, op *opTemplate, vars map[string]string, body []byte) (int, []byte, error) {
+func (s *templateStorage) do(ctx context.Context, op *opTemplate, vars map[string]string, body []byte, limit int64) (int, []byte, error) {
 	backoff := driveInitialBackoff
 	var lastErr error
 
@@ -352,22 +353,26 @@ func (s *templateStorage) do(ctx context.Context, op *opTemplate, vars map[strin
 			return 0, nil, ctx.Err()
 		}
 		resp, err := s.client.Do(req)
-		<-s.inflight
 		if err != nil {
+			<-s.inflight
 			if ctx.Err() != nil {
 				return 0, nil, ctx.Err()
 			}
 			lastErr = errors.New("request failed").Base(err)
 			continue
 		}
-		payload, err := io.ReadAll(resp.Body)
+		payload, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		resp.Body.Close()
+		<-s.inflight
 		if err != nil {
 			if ctx.Err() != nil {
 				return 0, nil, ctx.Err()
 			}
 			lastErr = errors.New("failed to read response").Base(err)
 			continue
+		}
+		if int64(len(payload)) > limit {
+			return 0, nil, errors.New("template response exceeds the ", limit, " byte cap")
 		}
 
 		if resp.StatusCode == http.StatusUnauthorized && s.tmpl.Auth.Type == "oauth2" && !op.presigned {
@@ -385,11 +390,11 @@ func (s *templateStorage) do(ctx context.Context, op *opTemplate, vars map[strin
 }
 
 // run performs op, following its href when the operation is two-step.
-func (s *templateStorage) run(ctx context.Context, op *opTemplate, vars map[string]string, body []byte) (int, []byte, error) {
+func (s *templateStorage) run(ctx context.Context, op *opTemplate, vars map[string]string, body []byte, limit int64) (int, []byte, error) {
 	if op.HrefPath == "" {
-		return s.do(ctx, op, vars, body)
+		return s.do(ctx, op, vars, body, limit)
 	}
-	status, payload, err := s.do(ctx, op, vars, nil)
+	status, payload, err := s.do(ctx, op, vars, nil, maxTemplateMetadata)
 	if err != nil || status < 200 || status >= 300 {
 		return status, payload, err
 	}
@@ -397,7 +402,7 @@ func (s *templateStorage) run(ctx context.Context, op *opTemplate, vars map[stri
 	if href == "" {
 		return 0, nil, errors.New("the response has no href at ", op.HrefPath)
 	}
-	return s.do(ctx, &opTemplate{Method: op.HrefMethod, URL: href, presigned: true}, vars, body)
+	return s.do(ctx, &opTemplate{Method: op.HrefMethod, URL: href, presigned: true}, vars, body, limit)
 }
 
 func (s *templateStorage) Put(ctx context.Context, name string, data []byte) error {
@@ -410,7 +415,7 @@ func (s *templateStorage) Put(ctx context.Context, name string, data []byte) err
 		body = []byte(subst(s.tmpl.Put.Body, vars))
 	}
 
-	status, payload, err := s.run(ctx, &s.tmpl.Put, vars, body)
+	status, payload, err := s.run(ctx, &s.tmpl.Put, vars, body, maxTemplateMetadata)
 	if err != nil {
 		return err
 	}
@@ -424,7 +429,7 @@ func (s *templateStorage) Get(ctx context.Context, name string) ([]byte, error) 
 	vars := s.baseVars()
 	vars["name"] = s.storedName(name)
 
-	status, payload, err := s.run(ctx, &s.tmpl.Get, vars, nil)
+	status, payload, err := s.run(ctx, &s.tmpl.Get, vars, nil, responseLimit(ctx, maxSegmentBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -442,7 +447,7 @@ func (s *templateStorage) Delete(ctx context.Context, name string) error {
 	vars := s.baseVars()
 	vars["name"] = s.storedName(name)
 
-	status, payload, err := s.run(ctx, &s.tmpl.Delete, vars, nil)
+	status, payload, err := s.run(ctx, &s.tmpl.Delete, vars, nil, maxTemplateMetadata)
 	if err != nil {
 		return err
 	}
@@ -457,7 +462,7 @@ func (s *templateStorage) List(ctx context.Context, prefix string) ([]Entry, err
 	flat := s.storedName(prefix)
 	vars["prefix"] = flat
 
-	status, payload, err := s.run(ctx, &s.tmpl.List, vars, nil)
+	status, payload, err := s.run(ctx, &s.tmpl.List, vars, nil, maxTemplateMetadata)
 	if err != nil {
 		return nil, err
 	}

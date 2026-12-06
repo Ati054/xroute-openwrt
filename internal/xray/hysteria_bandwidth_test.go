@@ -10,6 +10,63 @@ import (
 	"github.com/xtls/xray-core/infra/conf"
 )
 
+func TestSingBoxHysteriaPortHoppingImportsAndBuilds(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields, ports, interval string
+		port                          int
+	}{
+		{"ranges-only", `"server_ports":["24000:24010","24443"],"hop_interval":"10s","hop_interval_max":"20s"`, "24000-24010,24443", "10-20", 24000},
+		{"open-upper-bound", `"server_ports":["65530:","24443"]`, "65530-65535,24443", "30", 65530},
+		{"missing-lower-bound", `"server_ports":[":3"]`, "", "", 0},
+		{"range-overrides-static", `"server_port":444,"server_ports":"24000:24010","hop_interval":"15000ms"`, "24000-24010", "15", 24000},
+		{"maximum-with-default-minimum", `"server_ports":["24000:24010"],"hop_interval_max":"45s"`, "24000-24010", "30-45", 24000},
+		{"one-port-in-list", `"server_ports":["24443"]`, "", "", 24443},
+		{"empty-list-uses-static", `"server_port":444,"server_ports":[]`, "", "", 444},
+		{"plain-static", `"server_port":444`, "", "", 444},
+		{"clash-format", `"ports":"24000-24010,24443","hop-interval":"10-20"`, "24000-24010,24443", "10-20", 24000},
+		{"invalid-range", `"server_port":444,"server_ports":["24010:24000"]`, "", "", 0},
+		{"invalid-interval-order", `"server_ports":["24000:24010"],"hop_interval":"20s","hop_interval_max":"10s"`, "", "", 0},
+		{"fractional-interval", `"server_ports":["24000:24010"],"hop_interval":"5.5s"`, "", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			feed := `{"outbounds":[{"type":"hysteria2","tag":"hy","server":"hy.example.test","password":"fixture","tls":{"enabled":true},` + tc.fields + `}]}`
+			graph, err := subscription.ParseConnectionGraph(t.Context(), "local", []byte(feed), nil)
+			if tc.port == 0 {
+				if err == nil {
+					t.Fatal("invalid hopping configuration accepted")
+				}
+				return
+			}
+			if err != nil || len(graph.Connections) != 1 {
+				t.Fatalf("import: %v, got %d connections", err, len(graph.Connections))
+			}
+			node := graph.Connections[0].Base
+			if node.Port != tc.port {
+				t.Fatalf("port = %d, want %d", node.Port, tc.port)
+			}
+			body, err := RenderOutbound(node)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var outbound conf.OutboundDetourConfig
+			if err := json.Unmarshal(body, &outbound); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := outbound.Build(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.ports == "" {
+				if strings.Contains(string(body), `"type":"udphop"`) {
+					t.Fatal("static endpoint unexpectedly gained port hopping")
+				}
+			} else if !strings.Contains(string(body), `"remotePorts":"`+tc.ports+`"`) ||
+				!strings.Contains(string(body), `"interval":"`+tc.interval+`"`) {
+				t.Fatalf("rendered hopping did not preserve the provider settings: %s", body)
+			}
+		})
+	}
+}
+
 func TestHysteriaBandwidthSurvivesImportCatalogAndXrayBuild(t *testing.T) {
 	for _, tc := range []struct {
 		name, params string

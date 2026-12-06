@@ -5,6 +5,7 @@ set -eu
 umask 077
 
 action="${1:-}"
+operation="$action"
 interface="${2:-}"
 port="${3:-}"
 dns_port="${4:-0}"
@@ -22,7 +23,7 @@ exec 9>/var/run/resproxy-firewall.lock
 flock -x 9
 
 case "$action" in
-	apply|emergency|guard|restore|recovery|bootstrap)
+	apply|emergency|guard|restore|recovery|bootstrap|transition)
 		case "$interface" in
 			''|*[!A-Za-z0-9_.:-]*) echo 'invalid LAN interface' >&2; exit 1 ;;
 		esac
@@ -46,10 +47,11 @@ batch="$(mktemp /var/run/resproxy/.firewall-batch.XXXXXX)"
 trap 'rm -f "$temporary" "$backup" "$batch"' EXIT
 cp -p "$rules" "$backup"
 
-if [ "$action" = restore ] || [ "$action" = recovery ] || [ "$action" = bootstrap ]; then
+if [ "$action" = restore ] || [ "$action" = recovery ] || [ "$action" = bootstrap ] || [ "$action" = transition ]; then
 	renderer=capture-restore-rules
 	[ "$action" != recovery ] || renderer=capture-recovery-rules
 	[ "$action" != bootstrap ] || renderer=capture-bootstrap-rules
+	[ "$action" != transition ] || renderer=capture-transition-rules
 	if [ "$restore_config_stdin" = 1 ]; then
 		/usr/bin/resproxyd "$renderer" --config-stdin > "$temporary"
 	else
@@ -59,7 +61,7 @@ if [ "$action" = restore ] || [ "$action" = recovery ] || [ "$action" = bootstra
 	[ "$hash" = '#' ] && [ "$tag" = resproxy-restore ] && [ -z "${extra:-}" ] || exit 1
 	case "$action" in
 		skip) exit 0 ;;
-		apply|emergency|guard) ;;
+		apply|emergency|guard|transition) ;;
 		*) exit 1 ;;
 	esac
 elif [ "$action" != remove ]; then
@@ -86,10 +88,15 @@ fi
 exec 8>/var/run/fw4.lock
 flock -x 8
 
-mv "$temporary" "$rules"
-if [ "$action" = apply ] && ! fw4 check; then
-	mv "$backup" "$rules"
-	exit 1
+include_path="$temporary"
+if [ "$action" = apply ] && [ "$operation" != restore ]; then
+	# At startup validate that a full fw4 reload can consume our include.
+	mv "$temporary" "$rules"
+	include_path="$rules"
+	if ! fw4 check; then
+		mv "$backup" "$rules"
+		exit 1
+	fi
 fi
 
 route_added=0
@@ -176,12 +183,15 @@ if printf '%s\n' "$existing_tables" | grep -Fxq 'table ip6 resproxy6'; then
 	printf 'delete table ip6 resproxy6\n' >> "$batch"
 fi
 if [ "$action" != remove ]; then
-	printf 'include "%s"\n' "$rules" >> "$batch"
+	printf 'include "%s"\n' "$include_path" >> "$batch"
 fi
 if ! nft -c -f "$batch" || ! nft -f "$batch"; then
 	mv "$backup" "$rules"
 	rollback_policy_routes
 	exit 1
+fi
+if [ "$include_path" = "$temporary" ]; then
+	mv "$temporary" "$rules"
 fi
 
 if [ "$action" = apply ]; then
@@ -193,7 +203,13 @@ fi
 
 # Phase markers and their kernel rules commit under the same lock. A queued
 # restore therefore cannot reinstall a guard after startup has completed.
-if [ "$action" = apply ] && [ "$dns_port" -ne 0 ] && grep -Fq 'th dport 53 tproxy to 127.0.0.2:' "$rules"; then
+if [ "$action" = apply ] && [ "$dns_port" -ne 0 ] && ! cmp -s "$backup" "$rules" &&
+	profile_ports="$(sed -n 's/^# resproxy-profile-dns //p' "$backup" "$rules" | tr ' ' '\n' | sort -u | xargs)" &&
+	[ -n "$profile_ports" ]; then
+	if ! /usr/bin/resproxyd capture-prune-profile-dns "$interface" "$profile_ports $dns_port"; then
+		logger -t resproxy 'device profile DNS mappings could not be retired'
+	fi
+elif [ "$action" = apply ] && [ "$dns_port" -ne 0 ] && grep -Fq 'th dport 53 tproxy to 127.0.0.2:' "$rules"; then
 	# Old REDIRECT conntrack bindings outlive nft rules. Retire only mappings
 	# into our DNS port from this LAN, retaining local DNS and unrelated flows.
 	if retired="$(/usr/bin/resproxyd capture-prune-dns "$interface" "$dns_port" "$client_scope")"; then
@@ -203,7 +219,9 @@ if [ "$action" = apply ] && [ "$dns_port" -ne 0 ] && grep -Fq 'th dport 53 tprox
 	fi
 fi
 
-if [ "$action" = guard ]; then
+if [ "$action" = transition ]; then
+	printf 'planned routing transition\n' > /var/run/resproxy/capture-protected.active
+elif [ "$action" = guard ]; then
 	printf 'startup or transition protection\n' > /var/run/resproxy/capture-protected.active
 elif [ "$action" = emergency ]; then
 	printf 'source-policy WAN fallback\n' > /var/run/resproxy/crash-fallback.active

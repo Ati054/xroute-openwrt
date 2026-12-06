@@ -29,6 +29,7 @@ var upstreamName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,79}$`)
 // It is built off to the side; callers must publish it only after the complete
 // routing transaction has passed validation.
 type Rules struct {
+	SeedHash  string   `json:"seed_hash,omitempty"`
 	Reference string   `json:"reference,omitempty"`
 	Entries   int      `json:"entries,omitempty"`
 	Exact     []string `json:"exact,omitempty"`

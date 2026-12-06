@@ -125,9 +125,10 @@ func (c *RouterConfig) Build() (*router.Config, error) {
 }
 
 type RouterRule struct {
-	RuleTag     string `json:"ruleTag"`
-	OutboundTag string `json:"outboundTag"`
-	BalancerTag string `json:"balancerTag"`
+	RuleTag              string   `json:"ruleTag"`
+	OutboundTag          string   `json:"outboundTag"`
+	BalancerTag          string   `json:"balancerTag"`
+	FallbackBalancerTags []string `json:"fallbackBalancerTags"`
 }
 
 type WebhookRuleConfig struct {
@@ -166,6 +167,7 @@ func parseFieldRule(msg json.RawMessage) (*router.RoutingRule, error) {
 
 	rule := new(router.RoutingRule)
 	rule.RuleTag = rawFieldRule.RuleTag
+	rule.FallbackBalancingTag = rawFieldRule.FallbackBalancerTags
 	switch {
 	case len(rawFieldRule.OutboundTag) > 0:
 		rule.TargetTag = &router.RoutingRule_Tag{

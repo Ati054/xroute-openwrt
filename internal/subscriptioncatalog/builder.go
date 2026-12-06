@@ -308,7 +308,7 @@ func (b *Builder) Seal(ctx context.Context) (ref Ref, err error) {
 		return ref, err
 	}
 	if _, statErr := b.root.Lstat(ref.Generation); statErr == nil {
-		reader, err := openReader(b.root, ref)
+		reader, err := openReader(ctx, b.root, ref)
 		if err != nil {
 			return ref, err
 		}

@@ -1,0 +1,14 @@
+{%
+	const language = ctx.request_args?.[0];
+	const version = http.formvalue('v', true);
+	if (length(ctx.request_args) != 1 || !match(language, /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i)) {
+		http.status(404, 'Not Found');
+		http.header('Cache-Control', 'no-store');
+		return;
+	}
+
+	http.header('Cache-Control', version == `@XROUTE_LUCI_NAMESPACE@-${pkgs_update_time}`
+		? 'private, max-age=86400, immutable' : 'no-store');
+	const admin = require('luci.controller.admin.index');
+	call(admin.action_translations, admin, { http, dispatcher }, language);
+-%}

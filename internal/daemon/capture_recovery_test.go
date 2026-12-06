@@ -145,4 +145,18 @@ func TestBootstrapRendererKeepsWANAndStrictScopesWithoutNetifd(t *testing.T) {
 	if !strings.HasPrefix(rules, "# resproxy-restore guard br-lan") || !strings.Contains(rules, "ip saddr { 192.0.2.8/32 } meta l4proto { tcp, udp } counter drop") || !strings.Contains(rules, `iifname "br-lan" meta l4proto { tcp, udp } return`) || strings.Contains(rules, "hook output") || strings.Contains(rules, "tproxy") {
 		t.Fatal("boot guard changed routing authorization or needs the core", rules)
 	}
+	transition, err := RenderTransitionCapture(t.Context(), input, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(transition, "# resproxy-restore transition br-lan") ||
+		strings.Contains(transition, `iifname "br-lan" meta l4proto { tcp, udp } return`) ||
+		!strings.Contains(transition, `iifname "br-lan" meta l4proto { tcp, udp } counter drop`) ||
+		!strings.Contains(transition, `iifname "br-lan" meta l4proto { tcp, udp } th dport 53 counter drop`) ||
+		strings.Contains(transition, "hook output") || strings.Contains(transition, "tproxy") {
+		t.Fatal("planned guard exposed proxied data/DNS or touched router traffic", transition)
+	}
+	if !input.Scopes[len(input.Scopes)-1].AllowWAN {
+		t.Fatal("planned guard changed the policy used for actual failure recovery")
+	}
 }

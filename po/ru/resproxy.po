@@ -13,6 +13,9 @@ msgstr "Новые настройки не применены. Работает 
 msgid "Package update"
 msgstr "Обновление пакета"
 
+msgid "GitHub request limit reached. Try again later."
+msgstr "Достигнут лимит запросов к GitHub. Повторите попытку позже."
+
 msgid "Package update failed."
 msgstr "Не удалось обновить пакет."
 
@@ -59,7 +62,7 @@ msgid "New source"
 msgstr "Новый источник"
 
 msgid "New route list"
-msgstr "Новый маршрутный лист"
+msgstr "Новый маршрут"
 
 msgid "Keep this name after the first import."
 msgstr "После первого импорта не меняйте имя источника."
@@ -162,7 +165,7 @@ msgid "Choose available countries or cities from the catalog, or enter a selecto
 msgstr "Выберите страны или города из каталога либо введите правило вручную. В режиме приоритета порядок определяет резерв. Название города может измениться у провайдера; правило страны охватывает больше узлов."
 
 msgid "Route lists"
-msgstr "Маршрутные листы"
+msgstr "Маршруты"
 
 msgid "Journal"
 msgstr "Журнал"
@@ -270,7 +273,7 @@ msgid "Refresh requested. The previous route remains active until the new catalo
 msgstr "Обновление запрошено. Прежний маршрут остаётся активным, пока новый каталог не будет проверен и опубликован."
 
 msgid "Route lists for devices"
-msgstr "Маршрутные листы устройств"
+msgstr "Маршруты устройств"
 
 msgid "Each route list selects locations and a failover mode for its client IP addresses. The first list is the default for unmatched devices. Changing route lists changes Xray routing configuration and requires a service restart when applied."
 msgstr "Каждый лист задаёт локации и режим переключения для IP-адресов устройств. Первый лист используется по умолчанию. Изменение листов меняет маршрутизацию Xray и при применении требует перезапуска службы."
@@ -288,7 +291,7 @@ msgid "Health checks"
 msgstr "Проверки доступности"
 
 msgid "Route list ID"
-msgstr "Идентификатор листа"
+msgstr "Идентификатор маршрута"
 
 msgid "Use 1–32 lowercase Latin letters, digits, or hyphens; start with a letter."
 msgstr "Используйте 1–32 строчные латинские буквы, цифры или дефисы; начните с буквы."
@@ -390,7 +393,7 @@ msgid "Unable to read node health."
 msgstr "Не удалось получить состояние узлов."
 
 msgid "Route list"
-msgstr "Маршрутный лист"
+msgstr "Маршрут"
 
 msgid "Find a node"
 msgstr "Найти узел"
@@ -485,6 +488,12 @@ msgstr "Недоступен"
 msgid "Not checked"
 msgstr "Не проверен"
 
+msgid "Check is stale"
+msgstr "Проверка устарела"
+
+msgid "Stale reserve checks: %d"
+msgstr "Резервы с устаревшей проверкой: %d"
+
 msgid "Russian services through WAN"
 msgstr "Сервисы России через WAN"
 
@@ -515,11 +524,106 @@ msgstr "Сервисы России"
 msgid "Rule databases"
 msgstr "Базы правил"
 
+msgid "Routing"
+msgstr "Маршрутизация"
+
+msgid "Connections"
+msgstr "Подключения"
+
+msgid "Cascades, VPN and groups"
+msgstr "Каскады, VPN и отдельные выходы"
+
+msgid "Use rule default"
+msgstr "Как в правиле"
+
+msgid "Fallback connection"
+msgstr "Резервное подключение"
+
+msgid "Connection settings"
+msgstr "Настроить подключение"
+
+msgid "Rename route"
+msgstr "Переименовать маршрут"
+
+msgid "Expand route"
+msgstr "Показать настройки маршрута"
+
+msgid "Collapse route"
+msgstr "Скрыть настройки маршрута"
+
+msgid "Done"
+msgstr "Готово"
+
+msgid "Delete route"
+msgstr "Удалить маршрут"
+
+msgid "Egress"
+msgstr "Куда направить"
+
+msgid "Traffic"
+msgstr "Трафик"
+
+msgid "Multiple exits"
+msgstr "Разные выходы"
+
+
+msgid "Manage connections"
+msgstr "Управление подключениями"
+
+msgid "Route list is no longer available."
+msgstr "Маршрут больше недоступен."
+
+
+msgid "Unnamed rule"
+msgstr "Правило без имени"
+
+msgid "Rule no longer exists"
+msgstr "Правило удалено"
+
+msgid "Unavailable group"
+msgstr "Выход недоступен"
+
+msgid "List proxy"
+msgstr "Прокси маршрута"
+
+msgid "No matching rules"
+msgstr "Правила не найдены"
+
+msgid "Reorder or remove"
+msgstr "Порядок и удаление"
+
+msgid "Add rule"
+msgstr "Добавить правило"
+
+msgid "Find a rule"
+msgstr "Найти правило"
+
+
+msgid "Manage rules"
+msgstr "Управление правилами"
+
+msgid "Advanced settings"
+msgstr "Дополнительные настройки"
+
+msgid "Operating mode"
+msgstr "Режим работы"
+
+msgid "Proxy"
+msgstr "Прокси"
+
+msgid "Add route list"
+msgstr "Добавить маршрут"
+
+msgid "Add custom rule"
+msgstr "Добавить своё правило"
+
+
+
 msgid "Updates of selected rules"
 msgstr "Обновление выбранных правил"
 
 msgid "Only groups selected in route lists are updated. Russian service groups are optional; they are not required for other countries."
-msgstr "Обновляются только группы, выбранные в маршрутных листах. Группы российских сервисов необязательны и не нужны для других стран."
+msgstr "Обновляются только группы, выбранные в маршрутах. Группы российских сервисов необязательны и не нужны для других стран."
 
 msgid "Catalog updates"
 msgstr "Обновление базы"
@@ -570,10 +674,10 @@ msgid "Route monitoring"
 msgstr "Мониторинг маршрутов"
 
 msgid "Shared settings for all route lists"
-msgstr "Общие настройки для всех маршрутных листов"
+msgstr "Общие настройки для всех маршрутов"
 
 msgid "Older per-list intervals remain active until you apply these shared settings."
-msgstr "Прежние интервалы в маршрутных листах действуют до применения общих настроек."
+msgstr "Прежние интервалы в маршрутах действуют до применения общих настроек."
 
 msgid "Active availability (seconds)"
 msgstr "Доступность активного узла (секунды)"
@@ -636,7 +740,7 @@ msgid "Reusable rule groups"
 msgstr "Группы правил"
 
 msgid "Create a group here, then select it in a route list. Group order within a route list determines precedence."
-msgstr "Создайте группу и выберите её в маршрутном листе. Порядок групп задаёт приоритет."
+msgstr "Создайте группу и выберите её в маршруте. Порядок групп задаёт приоритет."
 
 msgid "Rule ID"
 msgstr "Идентификатор правила"
@@ -645,7 +749,7 @@ msgid "Action"
 msgstr "Действие"
 
 msgid "Proxy through this route list"
-msgstr "Через прокси этого маршрутного листа"
+msgstr "Через прокси этого маршрута"
 
 msgid "Domains — one per line"
 msgstr "Домены — по одному в строке"
@@ -669,13 +773,13 @@ msgid "Add at least one domain or IP network."
 msgstr "Добавьте хотя бы один домен или одну IP-сеть."
 
 msgid "Only country data selected by route lists is stored and loaded. Routine updates do not restart Xray."
-msgstr "Хранятся и загружаются в память только данные стран, выбранных в маршрутных листах. Обычное обновление не перезапускает Xray."
+msgstr "Хранятся и загружаются в память только данные стран, выбранных в маршрутах. Обычное обновление не перезапускает Xray."
 
 msgid "Update rules"
 msgstr "Обновить правила"
 
 msgid "Create a group here, then select it in a route list. Each group can combine custom domains, IP networks and one country. Domain and IP matches are alternatives."
-msgstr "Создайте группу и выберите её в маршрутном листе. В группе можно сочетать свои домены, IP-сети и одну страну. Совпадения домена и IP независимы."
+msgstr "Создайте группу и выберите её в маршруте. В группе можно сочетать свои домены, IP-сети и одну страну. Совпадения домена и IP независимы."
 
 msgid "Add domains, IP networks or a country with a Geo mode."
 msgstr "Добавьте домены, IP-сети либо выберите страну и тип Geo-данных."
@@ -732,7 +836,7 @@ msgid "Custom rules"
 msgstr "Свои правила"
 
 msgid "For another country, create your own domain and IP rules in “Advanced rule groups”, then add the group to a route list."
-msgstr "Для другой страны создайте свои правила доменов и IP в разделе «Свои группы правил», затем добавьте группу в маршрутный лист."
+msgstr "Для другой страны создайте свои правила доменов и IP в разделе «Свои группы правил», затем добавьте группу в маршрут."
 
 msgid "Open custom rule groups"
 msgstr "Открыть свои группы правил"
@@ -744,13 +848,13 @@ msgid "Selected presets"
 msgstr "Выбранные правила"
 
 msgid "Add selected to route list"
-msgstr "Добавить выбранное в маршрутный лист"
+msgstr "Добавить выбранное в маршрут"
 
 msgid "Select at least one preset and a route list."
-msgstr "Выберите хотя бы одно правило и маршрутный лист."
+msgstr "Выберите хотя бы одно правило и маршрут."
 
 msgid "Selected presets are already in this route list."
-msgstr "Выбранные правила уже есть в этом маршрутном листе."
+msgstr "Выбранные правила уже есть в этом маршруте."
 
 msgid "Updates"
 msgstr "Обновления"
@@ -762,22 +866,22 @@ msgid "Add ready-made rule"
 msgstr "Добавить готовое правило"
 
 msgid "Add to route list"
-msgstr "Добавить в маршрутный лист"
+msgstr "Добавить в маршрут"
 
 msgid "Then use Apply to activate the rule. Only data used by route lists is downloaded."
-msgstr "Затем нажмите «Применить». Загружаются только данные, используемые маршрутными листами."
+msgstr "Затем нажмите «Применить». Загружаются только данные, используемые маршрутами."
 
 msgid "Select a rule and a route list first."
-msgstr "Сначала выберите правило и маршрутный лист."
+msgstr "Сначала выберите правило и маршрут."
 
 msgid "The limit of 32 rule groups has been reached."
 msgstr "Достигнут предел в 32 группы правил."
 
 msgid "This rule is already in the selected route list."
-msgstr "Это правило уже добавлено в выбранный маршрутный лист."
+msgstr "Это правило уже добавлено в выбранный маршрут."
 
 msgid "Added to route lists"
-msgstr "Добавлены в маршрутные листы"
+msgstr "Добавлены в маршруты"
 
 msgid "Not assigned"
 msgstr "Не назначено"
@@ -804,7 +908,7 @@ msgid "Rule ID: %s"
 msgstr "ID правила: %s"
 
 msgid "Generated automatically. Renaming a rule keeps its route-list references."
-msgstr "Создаётся автоматически. При переименовании правило остаётся в выбранных маршрутных листах."
+msgstr "Создаётся автоматически. При переименовании правило остаётся в выбранных маршрутах."
 
 msgid "Enter a name of up to 120 characters."
 msgstr "Введите название длиной до 120 символов."
@@ -831,13 +935,13 @@ msgid "No preset rules created yet."
 msgstr "Готовые правила ещё не созданы."
 
 msgid "Create a named rule, then select it in a route list. Domain and IP matches are alternatives; protocol, network, ports and source restrict each match."
-msgstr "Создайте правило с понятным названием и выберите его в маршрутном листе. Домены и IP проверяются независимо; протокол, сеть, порты и источник ограничивают каждое совпадение."
+msgstr "Создайте правило с понятным названием и выберите его в маршруте. Домены и IP проверяются независимо; протокол, сеть, порты и источник ограничивают каждое совпадение."
 
 msgid "For another country, create a named domain and IP rule under “Custom rules”, then select it in a route list."
-msgstr "Для другой страны создайте правило с названием, доменами и IP в разделе «Свои правила», затем выберите его в маршрутном листе."
+msgstr "Для другой страны создайте правило с названием, доменами и IP в разделе «Свои правила», затем выберите его в маршруте."
 
-msgid "Inbound connection"
-msgstr "Входящее соединение"
+msgid "Traffic source"
+msgstr "Источник трафика"
 
 msgid "Transparent proxy"
 msgstr "Прозрачный прокси"
@@ -885,7 +989,7 @@ msgid "For example: Work services through WAN"
 msgstr "Например: Рабочие сервисы через WAN"
 
 msgid "Select rules by name; stable IDs keep the links. The first matching rule decides the route. Create rules under Rule databases before or after creating this list."
-msgstr "Выбирайте правила по названию. Связи сохраняются при переименовании. Маршрут задаёт первое подходящее правило. Создать правила в разделе «Базы правил» можно до или после создания маршрутного листа."
+msgstr "Выбирайте правила по названию. Связи сохраняются при переименовании. Маршрут задаёт первое подходящее правило. Создать правила в разделе «Базы правил» можно до или после создания маршрута."
 
 msgid "Finance"
 msgstr "Финансы"
@@ -990,7 +1094,7 @@ msgid "Usually leave both unchecked. This filter separates network-device traffi
 msgstr "Обычно оставляют без отметок. Фильтр разделяет трафик устройств сети и программ, явно использующих SOCKS5 на роутере по адресу 127.0.0.1:%s."
 
 msgid "Optional. Empty means all devices allowed by this route list. Enter IPv4, IPv6, CIDR or geoip:private to narrow the source; both the list and rule restrictions apply."
-msgstr "Необязательно. Пустое поле — все устройства этого маршрутного листа. IPv4, IPv6, CIDR или geoip:private ограничивают источники; действуют ограничения и листа, и правила."
+msgstr "Необязательно. Пустое поле — все устройства этого маршрута. IPv4, IPv6, CIDR или geoip:private ограничивают источники; действуют ограничения и листа, и правила."
 
 msgid "Select rules by name; The first matching rule decides the route. Create rules under Rule databases before or after creating this list."
 msgstr "Выбирайте правила по названию. Маршрут задаёт первое совпадение. Создать правила можно в «Базах правил» до или после создания листа."
@@ -999,22 +1103,22 @@ msgid "Route monitoring — shared settings"
 msgstr "Мониторинг маршрутов — общие настройки"
 
 msgid "Changed intervals apply to every route list. Unchanged legacy per-list settings are preserved."
-msgstr "Изменённые интервалы действуют для всех маршрутных листов. Неизменённые настройки прежних листов сохраняются."
+msgstr "Изменённые интервалы действуют для всех маршрутов. Неизменённые настройки прежних листов сохраняются."
 
 msgid "Opening route lists..."
-msgstr "Открываются маршрутные листы…"
+msgstr "Открываются маршруты…"
 
 msgid "Saved source restriction"
 msgstr "Сохранённое ограничение источника"
 
 msgid "Existing restriction remains active. Select devices in route lists when creating new rules."
-msgstr "Прежнее ограничение остаётся действующим. Для новых правил выбирайте устройства в маршрутных листах."
+msgstr "Прежнее ограничение остаётся действующим. Для новых правил выбирайте устройства в маршрутах."
 
 msgid "Optional. A rule may match only ports or a detected protocol. Leave domains and IP empty in that case."
 msgstr "Необязательно. Правило может действовать только по портам или определяемому протоколу. В этом случае оставьте домены и IP пустыми."
 
 msgid "These settings apply to all route lists."
-msgstr "Эти настройки действуют для всех маршрутных листов."
+msgstr "Эти настройки действуют для всех маршрутов."
 
 msgid "Not loaded"
 msgstr "Не загружено"
@@ -1023,7 +1127,7 @@ msgid "Traffic rules"
 msgstr "Правила трафика"
 
 msgid "Devices in this list"
-msgstr "Устройства этого листа"
+msgstr "Устройства в этом маршруте"
 
 msgid "All devices"
 msgstr "Все устройства"
@@ -1032,7 +1136,7 @@ msgid "Selected devices"
 msgstr "Выбранные устройства"
 
 msgid "Only one list can cover all devices. Select devices in the other lists."
-msgstr "Для всех устройств может быть только один лист. В остальных листах выберите устройства."
+msgstr "Для всех устройств может быть только один маршрут. В остальных маршрутах выберите устройства."
 
 msgid "Rules — top to bottom"
 msgstr "Правила — сверху вниз"
@@ -1188,16 +1292,16 @@ msgid "Matches traffic detected by Xray as BitTorrent."
 msgstr "Действует на трафик, который Xray распознал как BitTorrent."
 
 msgid "Save the rules, then select them by name in a route list."
-msgstr "Сохраните правила, затем выберите их по названию в маршрутном листе."
+msgstr "Сохраните правила, затем выберите их по названию в маршруте."
 
 msgid "Create a rule, then select it in a route list."
-msgstr "Создайте правило и выберите его в маршрутном листе."
+msgstr "Создайте правило и выберите его в маршруте."
 
 msgid "Applies to network-device traffic in all route lists."
-msgstr "Для трафика сетевых устройств во всех маршрутных листах."
+msgstr "Для трафика сетевых устройств во всех маршрутах."
 
 msgid "Selected-device lists take precedence. If selected lists overlap, the first list wins."
-msgstr "Листы с выбранными устройствами имеют приоритет. Если устройство указано в нескольких отдельных листах, действует первый из них."
+msgstr "Маршруты для отдельных устройств имеют приоритет. Если устройство есть в нескольких таких маршрутах, действует первый."
 
 msgid "Select rules. The first match decides the route."
 msgstr "Выбирайте правила. Маршрут задаёт первое совпадение."
@@ -1296,7 +1400,7 @@ msgid "Not confirmed"
 msgstr "Не подтверждён"
 
 msgid "No route lists."
-msgstr "Маршрутные листы не созданы."
+msgstr "Маршруты не созданы."
 
 msgid "DNS requests"
 msgstr "Запросы DNS"
@@ -1578,7 +1682,7 @@ msgid "Concurrent node checks"
 msgstr "Одновременные проверки узлов"
 
 msgid "Shared across route lists. Emergency recovery has priority."
-msgstr "Общий лимит для маршрутных листов. Аварийное восстановление имеет приоритет."
+msgstr "Общий лимит для маршрутов. Аварийное восстановление имеет приоритет."
 
 msgid "Switch after two fresh confirmations of this HTTPS latency improvement."
 msgstr "Переключение после двух свежих подтверждений такого улучшения HTTPS-задержки."
@@ -1602,7 +1706,7 @@ msgid "Services"
 msgstr "Сервисы"
 
 msgid "Preset section"
-msgstr "Раздел правил"
+msgstr "Регион"
 
 msgid "Choose a country or services."
 msgstr "Выберите страну или сервисы."
@@ -1623,10 +1727,10 @@ msgid "Node history RAM budget (KiB)"
 msgstr "Бюджет истории узлов в RAM (КиБ)"
 
 msgid "Shared by all route lists. Older history is removed when the budget is reached. Current routing evidence is kept. History survives service restart and is cleared on router reboot."
-msgstr "Общий для всех маршрутных листов. При достижении бюджета старая история удаляется. Текущие данные для выбора маршрута сохраняются. История сохраняется при перезапуске службы и очищается при перезагрузке роутера."
+msgstr "Общий для всех маршрутов. При достижении бюджета старая история удаляется. Текущие данные для выбора маршрута сохраняются. История сохраняется при перезапуске службы и очищается при перезагрузке роутера."
 
 msgid "History budget: %d / %d KiB across all route lists"
-msgstr "Бюджет истории: %d / %d КиБ для всех листов"
+msgstr "Бюджет истории: %d / %d КиБ для всех маршрутов"
 
 msgid "Older history removed to stay within the RAM budget"
 msgstr "Старая история удалена для соблюдения бюджета RAM"
@@ -1694,8 +1798,8 @@ msgstr "Установить файл APK"
 msgid "No updates available."
 msgstr "Обновлений нет."
 
-msgid "When all proxies fail"
-msgstr "При отказе всех прокси"
+msgid "On proxy failure"
+msgstr "При отказе прокси"
 
 msgid "Through WAN"
 msgstr "Через WAN"
@@ -1743,7 +1847,7 @@ msgid "Xray was stopped by the kernel for lack of memory. See the journal."
 msgstr "Ядро остановило Xray из-за нехватки памяти. Подробности в журнале."
 
 msgid "Finish configuring route lists before enabling XRoute."
-msgstr "Завершите настройку маршрутных листов перед включением XRoute."
+msgstr "Завершите настройку маршрутов перед включением XRoute."
 
 msgid "Last paired HTTPS comparison. Negative means lower latency; positive means higher latency."
 msgstr "Последнее парное сравнение HTTPS. Минус означает меньшую задержку, плюс — большую."
@@ -2216,6 +2320,12 @@ msgstr "Web, API, официальные сети и звонки Telegram."
 msgid "WhatsApp"
 msgstr "WhatsApp"
 
+msgid "Meta"
+msgstr "Meta"
+
+msgid "WhatsApp, Instagram, Facebook, Messenger and Threads."
+msgstr "WhatsApp, Instagram, Facebook, Messenger и Threads."
+
 msgid "WhatsApp Web, app and related calls."
 msgstr "WhatsApp Web, приложение и связанные звонки."
 
@@ -2249,8 +2359,44 @@ msgstr "Claude, Claude Code, Anthropic API и их собственная ста
 msgid "Antigravity"
 msgstr "Antigravity"
 
-msgid "Antigravity and required Google AI APIs; no broad rule for google.com or googleapis.com."
-msgstr "Antigravity и необходимые Google AI API без общего правила для google.com или googleapis.com."
+msgid "Google Gemini"
+msgstr "Google Gemini"
+
+msgid "Threads"
+msgstr "Threads"
+
+msgid "X / Twitter"
+msgstr "X / Twitter"
+
+msgid "Twitch"
+msgstr "Twitch"
+
+msgid "Cursor"
+msgstr "Cursor"
+
+msgid "Grok / xAI"
+msgstr "Grok / xAI"
+
+msgid "Docker Hub"
+msgstr "Docker Hub"
+
+msgid "PlayStation Network"
+msgstr "PlayStation Network"
+
+msgid "Xbox"
+msgstr "Xbox"
+
+msgid "Epic Games"
+msgstr "Epic Games"
+
+msgid "Supercell"
+msgstr "Supercell"
+
+msgid "Gemini, NotebookLM, AI Studio and Antigravity."
+msgstr "Gemini, NotebookLM, AI Studio и Antigravity."
+
+msgid "Brawl Stars, Clash Royale and other Supercell games."
+msgstr "Brawl Stars, Clash Royale и другие игры Supercell."
 
 msgid "GitHub"
 msgstr "GitHub"
@@ -2315,6 +2461,24 @@ msgstr "Применить"
 msgid "Close"
 msgstr "Закрыть"
 
+msgid "%d of %d"
+msgstr "%d из %d"
+
+msgid "Backup nodes"
+msgstr "Серверы резерва"
+
+msgid "Primary nodes"
+msgstr "Основные серверы"
+
+msgid "Backup nodes: %d of %d"
+msgstr "Серверы резерва: %d из %d"
+
+msgid "All nodes (%d)"
+msgstr "Все узлы (%d)"
+
+msgid "Use all nodes"
+msgstr "Использовать все узлы"
+
 msgid "Dismiss"
 msgstr "Закрыть"
 
@@ -2340,7 +2504,7 @@ msgid "Applying rule databases..."
 msgstr "Применение баз правил…"
 
 msgid "No downloadable rule databases are used by route lists."
-msgstr "Маршрутные листы не используют скачиваемые базы правил."
+msgstr "Маршруты не используют скачиваемые базы правил."
 
 msgid "Rule database update finished with errors."
 msgstr "Обновление баз правил завершилось с ошибками."
@@ -2358,10 +2522,7 @@ msgid "Waiting for download"
 msgstr "Ожидание загрузки"
 
 msgid "Attach rules to a route list and apply the settings. Missing databases load automatically while XRoute is running."
-msgstr "Подключите правила к маршрутному листу и примените настройки. Если XRoute включён, недостающие базы загрузятся автоматически."
-
-msgid "All supported nodes are imported; data-size and storage limits still apply."
-msgstr "Импортируются все поддерживаемые узлы. Ограничения размера данных и свободного места сохраняются."
+msgstr "Подключите правила к маршруту и примените настройки. Если XRoute включён, недостающие базы загрузятся автоматически."
 
 msgid "DNS errors: %s. Failed DNS resolution or routing."
 msgstr "Ошибки DNS: %s. Сбои разрешения имён или маршрутизации DNS-запросов."
@@ -2379,10 +2540,10 @@ msgid "Unable to inspect DNS services; OpenWrt DNS remains active."
 msgstr "Не удалось проверить службы DNS. DNS OpenWrt остаётся активным."
 
 msgid "First add a subscription, a rule and a route list."
-msgstr "Сначала добавьте подписку, правило и маршрутный лист"
+msgstr "Сначала добавьте подписку, правило и маршрут"
 
 msgid "Route list name"
-msgstr "Название маршрутного листа"
+msgstr "Название маршрута"
 
 msgid "For example: My subscription"
 msgstr "Например: Моя подписка"
@@ -2428,3 +2589,988 @@ msgstr "Выбор недоступен"
 
 msgid "Rule changed during validation. Save again."
 msgstr "Правило изменилось во время проверки. Сохраните ещё раз."
+
+msgid "Source type"
+msgstr "Тип источника"
+
+msgid "Connection or file"
+msgstr "Подключение или файл"
+
+msgid "Connection"
+msgstr "Подключение"
+
+msgid "Paste a connection URI, WireGuard profile, JSON or YAML. Leave blank to keep the saved connection."
+msgstr "Вставьте ссылку подключения, профиль WireGuard, JSON или YAML. Оставьте поле пустым, чтобы сохранить прежнее подключение."
+
+msgid "Enter a connection or upload a file."
+msgstr "Введите подключение или загрузите файл."
+
+msgid "Upload configuration file"
+msgstr "Загрузить файл конфигурации"
+
+msgid "File ready: %d nodes."
+msgstr "Файл готов: %d узлов."
+
+msgid "%d nodes ready to import. %d invalid or unsupported entries skipped."
+msgstr "Готово к импорту %d узлов. Пропущено %d некорректных или неподдерживаемых записей."
+
+msgid "Could not import the file."
+msgstr "Не удалось импортировать файл."
+
+msgid "Connection input could not be imported. Check its format and settings."
+msgstr "Не удалось импортировать подключение. Проверьте формат и параметры."
+
+msgid "Enter a supported connection profile within 8 MiB."
+msgstr "Введите профиль подключения размером до 8 МиБ."
+
+msgid "Connection changed during import. Save again."
+msgstr "Подключение изменилось во время импорта. Сохраните ещё раз."
+
+msgid "Egress pools"
+msgstr "Сохранённые выходы"
+
+msgid "Add egress pool"
+msgstr "Добавить выход"
+
+msgid "Pool name"
+msgstr "Название выхода"
+
+msgid "Egress for %s"
+msgstr "Выход для %s"
+
+msgid "Try the route list proxy if the pool is unavailable"
+msgstr "Использовать прокси маршрута, если выход недоступен"
+
+msgid "Unavailable pool: %s"
+msgstr "Группа недоступна: %s"
+
+msgid "Change the rules that use this pool before deleting it."
+msgstr "Перед удалением выберите другой выход в правилах, где используется этот."
+
+
+msgid "Add cascade"
+msgstr "Добавить каскад"
+
+msgid "Add system VPN"
+msgstr "Добавить системный VPN"
+
+msgid "Cascade name"
+msgstr "Имя каскада"
+
+msgid "Cascades"
+msgstr "Каскады"
+
+msgid "Choose a connection"
+msgstr "Выберите подключение"
+
+msgid "Choose a different entry and exit."
+msgstr "Вход и выход должны отличаться."
+
+msgid "Connection path"
+msgstr "Путь подключения"
+
+msgid "Enter a valid OpenWrt interface name."
+msgstr "Укажите действительное имя интерфейса OpenWrt."
+
+msgid "Enter a usable VPN DNS IP address without a prefix or zone."
+msgstr "Введите IP-адрес DNS-сервера VPN без маски и зоны интерфейса."
+
+msgid "Enter up to three DNS addresses."
+msgstr "Укажите до трёх адресов DNS."
+
+msgid "Entry"
+msgstr "Вход"
+
+msgid "Exit"
+msgstr "Выход"
+
+msgid "Leave blank to use the XRoute proxy DNS through this VPN."
+msgstr "Если оставить поле пустым, через этот VPN будет использоваться DNS «Через прокси» из настроек XRoute."
+
+msgid "OpenWrt interface name"
+msgstr "Имя интерфейса OpenWrt"
+
+msgid "Remove references to this VPN before deleting it."
+msgstr "Сначала уберите ссылки на этот VPN."
+
+msgid "Remove references to this cascade before deleting it."
+msgstr "Сначала уберите ссылки на этот каскад."
+
+msgid "Saved connection unavailable"
+msgstr "Сохранённое подключение недоступно"
+
+msgid "Server selection"
+msgstr "Выбор серверов"
+
+msgid "System VPN interfaces"
+msgstr "VPN OpenWrt"
+
+msgid "Use an existing OpenWrt VPN connection as an exit or as the entry of a cascade."
+msgstr "Используйте существующий VPN OpenWrt как выход для трафика или как вход каскада."
+
+msgid "Use the interface name shown under Network → Interfaces."
+msgstr "Имя указано в разделе «Сеть → Интерфейсы»."
+
+msgid "VPN DNS servers"
+msgstr "DNS-серверы VPN"
+
+msgid "VPN name"
+msgstr "Имя VPN"
+
+msgid "Apply your other OpenWrt changes before loading a subscription."
+msgstr "Перед загрузкой подписки примените остальные изменения OpenWrt."
+
+msgid "Could not restore the previous subscription settings."
+msgstr "Не удалось восстановить прежние настройки подписок."
+
+msgid "Enter a DNS address matching the selected protocol."
+msgstr "Введите адрес DNS для выбранного протокола."
+
+msgid "Choose an available standalone exit."
+msgstr "Выберите доступный выход без транзита."
+
+msgid "Could not apply DNS settings."
+msgstr "Не удалось применить настройки DNS."
+
+msgid "Apply your other OpenWrt changes before applying DNS settings."
+msgstr "Сначала примените остальные изменения OpenWrt."
+
+msgid "DNS settings applied."
+msgstr "Настройки DNS применены."
+
+msgid "DNS draft saved."
+msgstr "Черновик DNS сохранён."
+
+msgid "Not enough overlay space for package update"
+msgstr "В разделе overlay недостаточно свободного места для обновления. Текущая версия сохранена."
+
+msgid "Could not restore the previous DNS settings."
+msgstr "Не удалось восстановить прежние настройки DNS."
+
+msgid "Choose services"
+msgstr "Выбрать сервисы"
+
+msgid "Use an existing rule"
+msgstr "Выбрать существующее правило"
+
+msgid "Find a service"
+msgstr "Поиск сервиса"
+
+msgid "No matching services"
+msgstr "Сервисы не найдены"
+
+msgid "Add selected services"
+msgstr "Добавить выбранные сервисы"
+
+msgid "Server"
+msgstr "Сервер"
+
+msgid "Servers"
+msgstr "Серверы"
+
+msgid "Another server…"
+msgstr "Другой сервер…"
+
+msgid "Choose a server"
+msgstr "Выбрать сервер"
+
+msgid "Use this server"
+msgstr "Использовать сервер"
+
+msgid "Up to %d separate exits can be saved."
+msgstr "Лимит отдельных выходов — %d."
+
+msgid "Add a subscription or server"
+msgstr "Добавить подписку или сервер"
+
+msgid "Add profile"
+msgstr "Добавить профиль"
+
+msgid "All traffic through VPN except these rules"
+msgstr "Всё через VPN, кроме этих правил"
+
+msgid "Apply your pending OpenWrt changes first."
+msgstr "Сначала примените ожидающие изменения OpenWrt."
+
+msgid "Backup is ready to apply in OpenWrt."
+msgstr "Резервная копия готова к применению в OpenWrt."
+
+msgid "Choose an exit per rule"
+msgstr "Разные выходы для правил"
+
+msgid "Client IP address"
+msgstr "IP-адрес устройства"
+
+msgid "Configuration backup"
+msgstr "Резервная копия настроек"
+
+msgid "Configure a routing profile"
+msgstr "Настроить профиль маршрутизации"
+
+msgid "Could not create the backup."
+msgstr "Не удалось создать резервную копию."
+
+msgid "Could not open the backup."
+msgstr "Не удалось открыть резервную копию."
+
+msgid "Could not restart XRoute."
+msgstr "Не удалось перезапустить XRoute."
+
+msgid "DNS interception is active"
+msgstr "Перехват DNS работает"
+
+msgid "DNS settings"
+msgstr "Настройки DNS"
+
+msgid "Default profile"
+msgstr "Основной профиль"
+
+msgid "Destination domain or IP"
+msgstr "Домен или IP назначения"
+
+msgid "Details"
+msgstr "Подробнее"
+
+msgid "Device profiles"
+msgstr "Профили устройств"
+
+msgid "Domains and IP addresses"
+msgstr "Домены и IP-адреса"
+
+msgid "Download configuration"
+msgstr "Скачать настройки"
+
+msgid "Download journal"
+msgstr "Скачать журнал"
+
+msgid "First setup"
+msgstr "Первый запуск"
+
+msgid "Install OpenWrt package manually (.apk)"
+msgstr "Установить пакет OpenWrt вручную (.apk)"
+
+msgid "Node check failed"
+msgstr "Проверка узла не прошла"
+
+msgid "Node check history reset"
+msgstr "История проверок узлов сброшена"
+
+msgid "Node check suppressed"
+msgstr "Результат проверки узла не учитывается"
+
+msgid "Node recovered"
+msgstr "Узел восстановился"
+
+msgid "Node switched"
+msgstr "Активный узел сменился"
+
+msgid "Only selected traffic through VPN"
+msgstr "Только выбранное через VPN"
+
+msgid "Optional"
+msgstr "Необязательно"
+
+msgid "Other devices"
+msgstr "Для остальных устройств"
+
+msgid "Profile configured"
+msgstr "Профиль настроен"
+
+msgid "Profile proxy"
+msgstr "Прокси профиля"
+
+msgid "Replace the current XRoute settings with this backup?"
+msgstr "Заменить текущие настройки XRoute этой копией?"
+
+msgid "Restart"
+msgstr "Перезапустить"
+
+msgid "Restore configuration"
+msgstr "Восстановить настройки"
+
+msgid "Routing mode"
+msgstr "Режим маршрутизации"
+
+msgid "Select devices"
+msgstr "Выбрать устройства"
+
+msgid "Servers from subscriptions"
+msgstr "Серверы из подписок"
+
+msgid "Set up default profile"
+msgstr "Настроить основной профиль"
+
+msgid "Subscription added"
+msgstr "Подписка добавлена"
+
+msgid "Test route"
+msgstr "Проверить маршрут"
+
+msgid "Use the saved rule settings"
+msgstr "По сохранённым настройкам правил"
+
+msgid "Use profile settings"
+msgstr "По настройкам профиля"
+
+msgid "Move rule"
+msgstr "Перенести правило"
+
+msgid "Move from"
+msgstr "Перенести из профиля"
+
+msgid "An HTTPS list of domains and IP networks. XRoute updates it automatically."
+msgstr "Список доменов и IP-сетей по HTTPS. XRoute обновляет его автоматически."
+
+msgid "When the proxy is unavailable"
+msgstr "При отказе прокси"
+
+msgid "Could not load this rule list. Its previous rules are intact."
+msgstr "Не удалось загрузить список. Прежние правила сохранены."
+
+msgid "Enter an HTTPS rule-list URL."
+msgstr "Введите HTTPS-адрес списка правил."
+
+msgid "Expires %s"
+msgstr "Действует до %s"
+
+msgid "Link to a text list (optional)"
+msgstr "Ссылка на текстовый список (необязательно)"
+
+msgid "Used %s"
+msgstr "Использовано %s"
+
+msgid "Used %s of %s · %s left"
+msgstr "Использовано %s из %s · осталось %s"
+
+msgid "Move down"
+msgstr "Ниже"
+
+msgid "Move up"
+msgstr "Выше"
+
+msgid "Priority"
+msgstr "Приоритет"
+
+msgid "Could not test the route."
+msgstr "Не удалось проверить маршрут."
+
+msgid "No addresses"
+msgstr "Адресов нет"
+
+msgid "Managed DNS is unavailable."
+msgstr "DNS XRoute недоступен."
+
+msgid "Could not read a DNS response."
+msgstr "Не удалось получить ответ DNS."
+
+msgid "Client IP or MAC address"
+msgstr "IP- или MAC-адрес клиента"
+
+msgid "Client MAC addresses"
+msgstr "MAC-адреса клиентов"
+
+msgid "Enter a valid client MAC address."
+msgstr "Введите корректный MAC-адрес клиента."
+
+msgid "Choose at least one device by MAC address, IP address or subnet."
+msgstr "Укажите хотя бы один MAC-адрес, IP-адрес или подсеть."
+
+msgid "Router traffic"
+msgstr "Трафик роутера"
+
+msgid "OpenWrt package downloads"
+msgstr "Загрузка пакетов OpenWrt"
+
+msgid "Choose another profile for OpenWrt packages before deleting this one."
+msgstr "Выберите другой профиль для пакетов OpenWrt перед удалением этого профиля."
+
+msgid "Choose a country or server"
+msgstr "Выбрать страну или сервер"
+
+msgid "Profile proxy settings"
+msgstr "Настройки прокси профиля"
+
+msgid "Search"
+msgstr "Поиск"
+
+msgid "Use selection"
+msgstr "Выбрать"
+
+msgid "Devices on the local network"
+msgstr "Устройства в локальной сети"
+
+msgid "Leave both unchecked to match traffic from either source."
+msgstr "Без отметок правило действует для обоих источников."
+
+msgid "Apps using XRoute SOCKS5"
+msgstr "Программы через SOCKS5 XRoute"
+
+msgid "Paste a direct HTTPS link to a text file (use Raw on GitHub). Put one domain, IP address or subnet on each line."
+msgstr "Вставьте прямую HTTPS-ссылку на текстовый файл. На GitHub её можно скопировать через Raw. В файле по одному домену, IP-адресу или подсети на строку."
+
+msgid "Add device profile"
+msgstr "Добавить профиль устройства"
+
+msgid "Unused exits"
+msgstr "Неиспользуемые выходы"
+
+msgid "Unused rules"
+msgstr "Неиспользуемые правила"
+
+msgid "Choose a server or VPN connection first."
+msgstr "Сначала выберите сервер или VPN-подключение."
+
+msgid "Route settings"
+msgstr "Настройки маршрута"
+
+msgid "Proxy source"
+msgstr "Источник прокси"
+
+msgid "Edit rule"
+msgstr "Редактировать правило"
+
+msgid "Default route"
+msgstr "Маршрут по умолчанию"
+
+msgid "Add rule for a device"
+msgstr "Добавить правило для устройства"
+
+msgid "Device"
+msgstr "Устройство"
+
+msgid "Choose a device"
+msgstr "Выберите устройство"
+
+msgid "Enter an IP or MAC address"
+msgstr "Указать IP или MAC вручную"
+
+msgid "Choose a device for this rule."
+msgstr "Укажите устройство для этого правила."
+
+msgid "The device limit has been reached."
+msgstr "Достигнут лимит устройств с отдельными правилами."
+
+msgid "New rule"
+msgstr "Новое правило"
+
+msgid "Apply to"
+msgstr "К какому трафику"
+
+msgid "Selected services"
+msgstr "Выбранные сервисы"
+
+msgid "Choose WAN services"
+msgstr "Выбрать сервисы для WAN"
+
+msgid "Add custom route"
+msgstr "Добавить свой маршрут"
+
+msgid "Proxy for selected services"
+msgstr "Прокси для выбранных сервисов"
+
+msgid "Saved WAN rules"
+msgstr "Сохранённые правила WAN"
+
+msgid "Same as card"
+msgstr "Как в карточке"
+
+msgid "Connection link"
+msgstr "Ссылка подключения"
+
+msgid "This address or subnet is already used by another device profile."
+msgstr "Этот адрес или подсеть уже используются в другом профиле устройств."
+
+msgid "Change the cascade servers before removing this source. %s"
+msgstr "Перед удалением источника замените его серверы в каскадах. %s"
+
+msgid "APK integrity check failed"
+msgstr "Пакет APK не прошёл проверку целостности."
+
+msgid "Route settings are read-only until the migration finishes."
+msgstr "Настройки маршрутов доступны только для просмотра до завершения миграции."
+
+msgid "Reload this page and discard unsaved changes?"
+msgstr "Перезагрузить страницу и сбросить несохранённые изменения?"
+
+msgid "Retry activation"
+msgstr "Повторить запуск"
+
+msgid "A setting changed in another tab. Your draft is still open. Saving it replaces the other value."
+msgstr "Настройка изменилась в другой вкладке. Ваш черновик открыт. При сохранении он заменит значение из другой вкладки."
+
+msgid "Restore route draft"
+msgstr "Восстановить черновик маршрута"
+
+msgid "Keep saved changes"
+msgstr "Оставить сохранённые изменения"
+
+msgid "Route settings changed in another tab. Your conflicting draft is available to restore."
+msgstr "Настройки маршрута изменились в другой вкладке. Черновик можно восстановить."
+
+msgid "Close the editor and discard its unsaved changes?"
+msgstr "Закрыть редактор и отменить несохранённые изменения?"
+
+msgid "Wait for the current operation to finish or close the dialog."
+msgstr "Дождитесь завершения операции или закройте диалог."
+
+msgid "%s and %d more"
+msgstr "%s и ещё %d"
+
+msgid "APK version is not newer"
+msgstr "Выберите APK более новой версии."
+
+msgid "This APK is not xroute-openwrt"
+msgstr "Выберите пакет xroute-openwrt."
+
+msgid "APK architecture differs from installed package"
+msgstr "Архитектура APK отличается от архитектуры установленного пакета."
+
+msgid "Not enough reclaimable overlay space for package update"
+msgstr "В разделе overlay недостаточно места для обновления пакета."
+
+msgid "Not enough RAM for compact update recovery snapshot"
+msgstr "Недостаточно оперативной памяти для резервной копии при компактном обновлении."
+
+msgid "For Cloudflare WARP, upload a MASQUE JSON profile from usque or a WireGuard configuration from wgcf."
+msgstr "Для Cloudflare WARP загрузите JSON-профиль MASQUE из usque или конфигурацию WireGuard из wgcf."
+
+msgid "Add connection"
+msgstr "Добавить подключение"
+
+msgid "Amazon S3"
+msgstr "Amazon S3"
+
+msgid "Choose a supported XDRIVE storage provider."
+msgstr "Выберите хранилище, поддерживаемое XDRIVE."
+
+msgid "Cloudflare R2"
+msgstr "Cloudflare R2"
+
+msgid "Cloudflare declined this registration. You can import a WARP configuration you already have."
+msgstr "Cloudflare отклонил регистрацию. Можно импортировать имеющуюся конфигурацию WARP."
+
+msgid "Cloudflare did not return a usable WARP configuration."
+msgstr "Cloudflare не вернул рабочую конфигурацию WARP."
+
+msgid "Cloudflare is limiting new registrations. Try again later."
+msgstr "Cloudflare ограничил новые регистрации. Попробуйте позже."
+
+msgid "Connect Cloudflare WARP"
+msgstr "Подключить Cloudflare WARP"
+
+msgid "Could not access subscription settings."
+msgstr "Не удалось получить доступ к настройкам подписок."
+
+msgid "Could not import the XDRIVE connection. Check its settings and try again."
+msgstr "Не удалось импортировать подключение XDRIVE. Проверьте настройки и повторите попытку."
+
+msgid "Could not open the subscription editor."
+msgstr "Не удалось открыть редактор подписок."
+
+msgid "Could not reach the Cloudflare registration service."
+msgstr "Не удалось связаться с сервисом регистрации Cloudflare."
+
+msgid "Create connection"
+msgstr "Создать подключение"
+
+msgid "Enter a Google Drive folder ID or a link to the folder."
+msgstr "Укажите идентификатор папки Google Диска или ссылку на неё."
+
+msgid "Enter a valid S3 bucket name."
+msgstr "Укажите допустимое имя бакета S3."
+
+msgid "Enter a valid S3 session token."
+msgstr "Укажите действительный токен сеанса S3."
+
+msgid "Enter a valid S3 signing region."
+msgstr "Укажите допустимый регион подписи запросов S3."
+
+msgid "Enter an HTTPS server address without credentials, a query or a fragment."
+msgstr "Укажите HTTPS-адрес сервера без учётных данных, параметров запроса и фрагмента."
+
+msgid "Enter the Google OAuth client ID."
+msgstr "Укажите идентификатор клиента Google OAuth."
+
+msgid "Enter the Google OAuth client secret."
+msgstr "Укажите секрет клиента Google OAuth."
+
+msgid "Enter the Google OAuth refresh token."
+msgstr "Укажите токен обновления Google OAuth."
+
+msgid "Enter the S3 access key ID."
+msgstr "Укажите идентификатор ключа доступа S3."
+
+msgid "Enter the S3 secret access key."
+msgstr "Укажите секретный ключ доступа S3."
+
+msgid "Enter the VLESS UUID configured on the XDRIVE server."
+msgstr "Укажите UUID VLESS, настроенный на сервере XDRIVE."
+
+msgid "Enter the VLESS client encryption value configured for this XDRIVE server."
+msgstr "Укажите значение шифрования клиента VLESS для этого сервера XDRIVE."
+
+msgid "Enter the WebDAV application password."
+msgstr "Укажите пароль приложения WebDAV."
+
+msgid "Enter the WebDAV username."
+msgstr "Укажите имя пользователя WebDAV."
+
+msgid "Enter the path to the XDRIVE folder or object prefix."
+msgstr "Укажите путь к папке XDRIVE или префикс объектов."
+
+msgid "Fill from rclone.conf"
+msgstr "Заполнить из rclone.conf"
+
+msgid "Folder or object prefix"
+msgstr "Папка или префикс объектов"
+
+msgid "Google Drive"
+msgstr "Google Диск"
+
+msgid "Google Drive folder ID or link"
+msgstr "Идентификатор папки Google Диска или ссылка"
+
+msgid "Google OAuth client ID"
+msgstr "Идентификатор клиента Google OAuth"
+
+msgid "Google OAuth client secret"
+msgstr "Секрет клиента Google OAuth"
+
+msgid "Google OAuth refresh token"
+msgstr "Токен обновления Google OAuth"
+
+msgid "HTTPS endpoint"
+msgstr "HTTPS-адрес сервиса"
+
+msgid "I accept Cloudflare’s Terms of Service"
+msgstr "Я принимаю условия использования Cloudflare"
+
+msgid "Import storage settings from rclone.conf"
+msgstr "Импорт настроек хранилища из rclone.conf"
+
+msgid "MinIO"
+msgstr "MinIO"
+
+msgid "Nextcloud (WebDAV)"
+msgstr "Nextcloud (WebDAV)"
+
+msgid "Paste one unencrypted rclone.conf section for a supported storage provider."
+msgstr "Вставьте одну незашифрованную секцию rclone.conf для поддерживаемого хранилища."
+
+msgid "Registering with Cloudflare…"
+msgstr "Регистрация в Cloudflare…"
+
+msgid "Registration failed and Cloudflare did not confirm removal of the incomplete device."
+msgstr "Cloudflare не подтвердил удаление устройства после сбоя регистрации."
+
+msgid "S3 access key ID"
+msgstr "Идентификатор ключа доступа S3"
+
+msgid "S3 bucket"
+msgstr "Бакет S3"
+
+msgid "S3 secret access key"
+msgstr "Секретный ключ доступа S3"
+
+msgid "S3 session token (optional)"
+msgstr "Токен сеанса S3 (необязательно)"
+
+msgid "S3 signing region"
+msgstr "Регион подписи запросов S3"
+
+msgid "S3-compatible storage"
+msgstr "S3-совместимое хранилище"
+
+msgid "Set up XDRIVE"
+msgstr "Настроить XDRIVE"
+
+msgid "Storage provider"
+msgstr "Хранилище"
+
+msgid "Storage settings filled."
+msgstr "Настройки хранилища заполнены."
+
+msgid "The WARP connection was registered. Try adding it to your sources again."
+msgstr "Подключение WARP зарегистрировано. Попробуйте снова добавить его в источники."
+
+msgid "The rclone Google Drive section needs its own OAuth client ID, client secret and refresh token."
+msgstr "В секции Google Диска в rclone укажите собственный идентификатор клиента OAuth, его секрет и токен обновления."
+
+msgid "The router could not save the WARP configuration."
+msgstr "Роутер не смог сохранить конфигурацию WARP."
+
+msgid "The subscription editing session expired. Reopen the editor before applying changes."
+msgstr "Сессия редактирования подписок истекла. Перед применением заново откройте редактор."
+
+msgid "This rclone section uses an authentication method that XDRIVE setup does not support."
+msgstr "Мастер XDRIVE не поддерживает способ авторизации из этой секции rclone."
+
+msgid "Use a DNS endpoint and a bucket without dots for virtual-hosted S3, or turn this option off."
+msgstr "Для виртуального хоста S3 укажите доменное имя сервиса и имя бакета без точек или отключите этот параметр."
+
+msgid "Use connection"
+msgstr "Использовать подключение"
+
+msgid "Use the UUID, client encryption value and existing storage folder configured for the XDRIVE server."
+msgstr "Укажите UUID, значение шифрования клиента и существующую папку хранилища, заданные для сервера XDRIVE."
+
+msgid "Use virtual-hosted S3 addressing"
+msgstr "Использовать виртуальный хост S3"
+
+msgid "Could not confirm whether the settings were applied. Reopen XRoute and check them."
+msgstr "Не удалось подтвердить применение настроек. Заново откройте XRoute и проверьте их."
+
+msgid "VLESS UUID"
+msgstr "UUID VLESS"
+
+msgid "Apply or discard your pending XRoute changes first."
+msgstr "Сначала примените или сбросьте несохранённые изменения XRoute."
+
+msgid "Could not activate the restored XRoute settings."
+msgstr "Не удалось применить восстановленные настройки XRoute."
+
+msgid "Could not restore the previous XRoute settings."
+msgstr "Не удалось вернуть прежние настройки XRoute."
+
+msgid "Restoring XRoute settings…"
+msgstr "Восстанавливаем настройки XRoute…"
+
+msgid "XRoute settings restored."
+msgstr "Настройки XRoute восстановлены."
+
+msgid "Cascade entries must not form a loop."
+msgstr "Входы каскадов не должны образовывать цикл."
+
+msgid "XDRIVE requires the VLESS client encryption value from the server. “none” is unsupported."
+msgstr "Для XDRIVE укажите значение шифрования клиента VLESS из настроек сервера. Значение «none» не поддерживается."
+
+msgid "Paste an unencrypted rclone.conf for a supported storage provider."
+msgstr "Вставьте незашифрованный rclone.conf для поддерживаемого хранилища."
+
+msgid "Choose a section from rclone.conf."
+msgstr "Выберите раздел из rclone.conf."
+
+msgid "Choose Yandex Disk (WebDAV) and enter an application password."
+msgstr "Выберите «Яндекс Диск (WebDAV)» и укажите пароль приложения."
+
+msgid "Enter a public IP address and port, for example 162.159.192.1:2408 or [2606:4700::1]:443."
+msgstr "Укажите публичный IP-адрес и порт, например 162.159.192.1:2408 или [2606:4700::1]:443."
+
+msgid "Current XRoute connection"
+msgstr "Текущее подключение XRoute"
+
+msgid "Registration connection"
+msgstr "Подключение для регистрации"
+
+msgid "Tunnel endpoint (IP and port, optional)"
+msgstr "Адрес туннеля (IP и порт, необязательно)"
+
+msgid "VLESS client encryption"
+msgstr "Шифрование клиента VLESS"
+
+msgid "WebDAV"
+msgstr "WebDAV"
+
+msgid "WebDAV application password"
+msgstr "Пароль приложения WebDAV"
+
+msgid "WebDAV settings filled. Enter the original application password."
+msgstr "Настройки WebDAV заполнены. Введите пароль приложения."
+
+msgid "WebDAV username"
+msgstr "Имя пользователя WebDAV"
+
+msgid "Yandex Disk (WebDAV)"
+msgstr "Яндекс Диск (WebDAV)"
+
+msgid "rclone.conf section"
+msgstr "Секция rclone.conf"
+
+msgid "Package installed, but configured DNS is unavailable (%s)."
+msgstr "Пакет установлен, но настроенный DNS недоступен (%s)."
+
+msgid "Package installed, but configured DNS is unavailable."
+msgstr "Пакет установлен, но настроенный DNS недоступен."
+
+msgid "OpenWrt VPN"
+msgstr "VPN в OpenWrt"
+
+msgid "Connect through cloud storage"
+msgstr "Подключение через облачный диск"
+
+msgid "Applying XRoute settings…"
+msgstr "Применяются настройки XRoute…"
+
+msgid "Choose another connection for OpenWrt package downloads before deleting this source."
+msgstr "Перед удалением источника выберите другое подключение для загрузки пакетов OpenWrt."
+
+msgid "Apply or discard the other OpenWrt changes before applying route settings."
+msgstr "Перед применением маршрутов примените или сбросьте остальные изменения OpenWrt."
+
+msgid "Applying route settings…"
+msgstr "Применяются настройки маршрутизации…"
+
+msgid "Could not apply route settings. Previous settings restored. Your edits are still available."
+msgstr "Не удалось применить маршруты. Прежние настройки восстановлены. Ваши правки доступны в редакторе."
+
+msgid "Could not confirm that the previous route settings were restored."
+msgstr "Не удалось подтвердить восстановление прежних маршрутов."
+
+msgid "Could not confirm the route settings. Reopen XRoute and check them."
+msgstr "Не удалось подтвердить применение маршрутов. Откройте XRoute заново и проверьте настройки."
+
+msgid "Could not save route settings."
+msgstr "Не удалось сохранить настройки маршрутизации."
+
+msgid "No route settings to apply."
+msgstr "Нет изменений в настройках маршрутизации."
+
+msgid "Route settings applied."
+msgstr "Настройки маршрутизации применены."
+
+msgid "Route settings saved. Routing is disabled."
+msgstr "Настройки сохранены. Маршрутизация выключена."
+
+msgid "Could not access route settings."
+msgstr "Не удалось получить доступ к настройкам маршрутизации."
+
+msgid "Could not open the route editor."
+msgstr "Не удалось открыть редактор маршрутов."
+
+msgid "Route draft saved in this tab."
+msgstr "Черновик маршрутов сохранён в этой вкладке."
+
+msgid "Route settings changed in another tab. Review your draft and reset it before applying again."
+msgstr "Маршруты изменились в другой вкладке. Проверьте черновик и сбросьте его перед повторным применением."
+
+msgid "The route editing session expired. Reset the draft to reopen the editor."
+msgstr "Сессия редактирования маршрутов истекла. Сбросьте черновик, чтобы открыть редактор заново."
+
+msgid "This source is used by a route draft."
+msgstr "Этот источник используется в черновике маршрута."
+
+msgid "Automatically detected addresses"
+msgstr "Автоматически обнаруженные адреса"
+
+msgid "Apply or reset the subscription draft before starting a connection wizard."
+msgstr "Примените или сбросьте черновик подписок перед запуском мастера подключения."
+
+msgid "Connection settings changed in another tab. Reset the draft before applying new changes."
+msgstr "Настройки подключений изменились в другой вкладке. Сбросьте черновик перед применением новых изменений."
+
+msgid "OpenWrt is applying other settings. Wait and try again."
+msgstr "OpenWrt применяет другие настройки. Подождите и повторите попытку."
+
+msgid "The router discarded the expired subscription draft. Review your changes before applying again."
+msgstr "Роутер удалил черновик подписок с истёкшим сроком. Проверьте правки перед повторным применением."
+
+msgid "The router discarded the expired route draft. Review your changes before applying again."
+msgstr "Роутер удалил черновик маршрутов после истечения срока сессии. Проверьте настройки перед повторным применением."
+
+msgid "Check the tunnel transport, SNI and UDP ports. Enter two to eight distinct ports separated by commas."
+msgstr "Проверьте транспорт туннеля, SNI и порты UDP. Укажите от двух до восьми разных портов через запятую."
+
+msgid "MASQUE transport"
+msgstr "Транспорт MASQUE"
+
+msgid "TLS server name (SNI, optional)"
+msgstr "Имя сервера TLS (SNI, необязательно)"
+
+msgid "Fragment TLS ClientHello"
+msgstr "Разбивать TLS ClientHello на фрагменты"
+
+msgid "Send UDP noise before tunnel packets"
+msgstr "Отправлять шумовые UDP-пакеты перед трафиком туннеля"
+
+msgid "UDP ports for new connections (optional)"
+msgstr "UDP-порты для новых подключений (необязательно)"
+
+msgid "TLS fragmentation"
+msgstr "Фрагментация TLS"
+
+msgid "UDP noise"
+msgstr "Шумовые UDP-пакеты"
+
+msgid "UDP ports: %s"
+msgstr "Порты UDP: %s"
+
+msgid "A saved connection has similar MASQUE settings: %s"
+msgstr "Похожие настройки MASQUE уже используются в подключении «%s»"
+
+msgid "Create another connection"
+msgstr "Создать ещё одно подключение"
+
+msgid "Advanced tunnel options"
+msgstr "Дополнительные настройки туннеля"
+
+msgid "Chinese marketplaces"
+msgstr "Китайские маркетплейсы"
+
+msgid "Taobao, Tmall, JD and Pinduoduo."
+msgstr "Taobao, Tmall, JD и Pinduoduo."
+
+msgid "Service network database is unavailable or too large."
+msgstr "База сетей сервисов недоступна или превышает допустимый размер."
+
+msgid "Could not confirm the update check. Try again."
+msgstr "Не удалось подтвердить запуск проверки обновлений. Попробуйте ещё раз."
+
+msgid "Choose configuration file"
+msgstr "Выбрать файл конфигурации"
+
+msgid "Replace configuration"
+msgstr "Заменить конфигурацию"
+
+msgid "Cancel replacement"
+msgstr "Отменить замену"
+
+msgid "Delete source"
+msgstr "Удалить источник"
+
+msgid "Delete source?"
+msgstr "Удалить источник?"
+
+msgid "The source “%s” will be removed when you apply settings."
+msgstr "Источник «%s» будет удалён после применения настроек."
+
+msgid "Refresh subscription"
+msgstr "Обновить подписку"
+
+msgid "Retry loading"
+msgstr "Повторить загрузку"
+
+msgid "The source was saved, but other pending changes could not be moved. Reopen the editor and review the draft."
+msgstr "Источник сохранён. Не удалось перенести другие правки. Откройте редактор заново и проверьте черновик."
+
+msgid "Choose the proxy protocol: SOCKS5 or HTTP."
+msgstr "Выберите протокол прокси: SOCKS5 или HTTP."
+
+msgid "Entry nodes"
+msgstr "Входные узлы"
+
+msgid "Choose a non-WireGuard exit when using a subscription as the entry."
+msgstr "Если на входе подписка, выберите выход с другим протоколом, например MASQUE."
+
+msgid "Leave empty to use all compatible standalone nodes."
+msgstr "Оставьте пустым, чтобы использовать все совместимые узлы без промежуточных подключений."
+
+msgid "Sign in again to continue editing in this tab."
+msgstr "Войдите снова, чтобы продолжить редактирование в этой вкладке."
+
+msgid "Could not sign in. Check the password and try again."
+msgstr "Не удалось войти. Проверьте пароль и попробуйте снова."
+
+msgid "Log in"
+msgstr "Войти"
+
+msgid "Password"
+msgstr "Пароль"
+
+msgid "Session expired"
+msgstr "Сессия истекла"
+
+msgid "Username"
+msgstr "Имя пользователя"
+
+msgid "DNS settings changed in another tab. Reopen this page to review your saved draft."
+msgstr "Настройки DNS изменились в другой вкладке. Откройте страницу заново, чтобы проверить сохранённый черновик."

@@ -39,6 +39,17 @@ type upstreamFailureSample struct {
 	Status    int                  `json:"http_status,omitempty"`
 	HTTP2Code string               `json:"http2_code,omitempty"`
 	Query     *upstreamQuerySample `json:"query,omitempty"`
+	Route     upstreamFailureRoute `json:"route,omitzero"`
+}
+
+// Epochs identify local route publications without exposing policy names,
+// node tags or core identities in the diagnostic file.
+type upstreamFailureRoute struct {
+	StartedEpoch       uint64 `json:"started_epoch,omitempty"`
+	ObservedEpoch      uint64 `json:"observed_epoch,omitempty"`
+	CoreChanged        bool   `json:"core_changed,omitempty"`
+	ExactPath          bool   `json:"exact_path,omitempty"`
+	WANResolverChanged bool   `json:"wan_resolver_changed,omitempty"`
 }
 
 // Fixed numeric fields distinguish resolver rejection of a questionless probe
@@ -130,13 +141,20 @@ func upstreamFailureCause(err error) int {
 }
 
 func (d *upstreamFailureDiagnostics) record(viaWAN bool, protocol string, err error, queries ...[]byte) {
+	var query []byte
+	if len(queries) > 0 {
+		query = queries[0]
+	}
+	d.recordRoute(viaWAN, protocol, err, query, upstreamFailureRoute{})
+}
+
+func (d *upstreamFailureDiagnostics) recordRoute(viaWAN bool, protocol string, err error, query []byte, route upstreamFailureRoute) {
 	if err == nil {
 		return
 	}
 	cause := upstreamFailureCause(err)
-	sample := upstreamFailureSample{At: time.Now().UTC().Format(time.RFC3339Nano), Cause: upstreamFailureNames[cause]}
-	if len(queries) > 0 && len(queries[0]) >= 12 {
-		query := queries[0]
+	sample := upstreamFailureSample{At: time.Now().UTC().Format(time.RFC3339Nano), Cause: upstreamFailureNames[cause], Route: route}
+	if len(query) >= 12 {
 		sample.Query = &upstreamQuerySample{Bytes: len(query), Opcode: uint16(query[2]>>3) & 15, Questions: binary.BigEndian.Uint16(query[4:6]), Answers: binary.BigEndian.Uint16(query[6:8]), Authorities: binary.BigEndian.Uint16(query[8:10]), Additionals: binary.BigEndian.Uint16(query[10:12])}
 	}
 	switch protocol {

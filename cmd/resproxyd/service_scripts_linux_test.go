@@ -20,7 +20,13 @@ func TestStartRegistersProcdWithoutAnUnsupervisedGuard(t *testing.T) {
 	script = strings.ReplaceAll(script, "/usr/bin/resproxyd", "mock_daemon")
 	harness := `
 config_load() { :; }
-config_get_bool() { eval "$1=1"; }
+config_get() {
+	case "$2.$3" in
+		main.TYPE) eval "$1=main";;
+		main.enabled|main.route_enabled) eval "$1=1";;
+		*) return 1;;
+	esac
+}
 pgrep() { return 1; }
 mock_daemon() { echo "daemon:$*"; return 1; }
 logger() { echo "log:$*"; }
@@ -63,6 +69,169 @@ func TestBootRestoresScopedSourcePolicyWithoutAbortingBoot(t *testing.T) {
 		if err != nil || !strings.Contains(string(out), "daemon:capture-bootstrap") || !strings.Contains(string(out), "BOOT_CONTINUED") || strings.Contains(string(out), "daemon:capture-protect") {
 			t.Fatalf("boot did not use nonblocking scoped recovery: %v %s", err, out)
 		}
+	}
+}
+
+func TestRestartReassertsTheProtectedTransitionBeforeStarting(t *testing.T) {
+	body, err := os.ReadFile("../../files/resproxy.init")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := strings.ReplaceAll(string(body), ". /lib/functions.sh", "")
+	script = strings.ReplaceAll(script, "/usr/bin/resproxyd", "mock_daemon")
+	script = strings.ReplaceAll(script, "/var/run/resproxy/", dir+"/")
+	harness := `
+mock_daemon() { echo "$1"; }
+load_enable_flags() { enabled=1; route_enabled=1; }
+stop() { echo stop; service_stopped; }
+start() { echo start; }
+restart
+`
+	path := filepath.Join(dir, "restart.sh")
+	if err := os.WriteFile(path, []byte("extra_command() { :; }\n"+script+harness), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.CommandContext(t.Context(), "sh", path).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "capture-protect\nstop\ndns-restore\ncapture-reassert\nstart" {
+		t.Fatalf("incorrect transition guard lifecycle: %v, %s", err, out)
+	}
+}
+
+func TestOverviewReloadReportsCompletionOutsideTheRPCProcess(t *testing.T) {
+	body, err := os.ReadFile("../../files/resproxy-overview-reload")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := strings.ReplaceAll(string(body), "/etc/init.d/resproxy reload", `sh "$XROUTE_MOCK_RELOAD"`)
+	script = strings.ReplaceAll(script, "/var/run/resproxy/overview-activation", dir+"/receipts")
+	mock := `
+for i in $(seq 300); do
+ if [ -f "$XROUTE_GATE" ]; then
+  exit "$XROUTE_RELOAD_RESULT"
+ fi
+ sleep 0.01
+done
+exit 1
+`
+	harness := `
+set -eu
+trap 'touch "$XROUTE_GATE"' EXIT
+good=00112233445566778899aabbccddeeff
+bad=ffeeddccbbaa99887766554433221100
+request() { sh "$XROUTE_OVERVIEW_RELOAD" "$@"; }
+if request queue ../unsafe || request status ../unsafe; then
+ exit 1
+fi
+export XROUTE_RELOAD_RESULT=0
+test "$(request queue "$good")" = queued
+test "$(request status "$good")" = pending
+export XROUTE_RELOAD_RESULT=1
+test "$(request queue "$bad")" = queued
+test "$(request status "$bad")" = pending
+touch "$XROUTE_GATE"
+for i in $(seq 100); do
+ if [ "$(request status "$good")" = ready ] && [ "$(request status "$bad")" = failed ]; then
+  exit 0
+ fi
+ sleep 0.02
+done
+exit 1
+`
+	path := filepath.Join(dir, "overview.sh")
+	for name, content := range map[string]string{"overview.sh": harness, "helper.sh": script, "reload.sh": mock} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.CommandContext(t.Context(), "sh", path)
+	cmd.Env = append(os.Environ(), "XROUTE_GATE="+filepath.Join(dir, "release"),
+		"XROUTE_OVERVIEW_RELOAD="+filepath.Join(dir, "helper.sh"),
+		"XROUTE_MOCK_RELOAD="+filepath.Join(dir, "reload.sh"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("queued reload did not return promptly with isolated receipts: %v: %s", err, out)
+	}
+}
+
+func TestPackageUpgradeRestartsOnlyAStaleLiveExecutable(t *testing.T) {
+	body, err := os.ReadFile("../../files/resproxy.init")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name               string
+		running, stale     bool
+		managed, remains   bool
+		wantRestart, error bool
+	}{
+		{name: "no-old-instance"},
+		{name: "procd-ran-installed-binary", running: true},
+		{name: "cli-upgrade", running: true, stale: true, wantRestart: true},
+		{name: "managed-upgrade", running: true, stale: true, managed: true},
+		{name: "failed-transition", running: true, stale: true, remains: true, wantRestart: true, error: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			installed, old := filepath.Join(dir, "resproxyd"), filepath.Join(dir, "previous")
+			for _, executable := range []string{installed, old} {
+				if err := os.WriteFile(executable, nil, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			proc := filepath.Join(dir, "proc", "599")
+			if err := os.MkdirAll(proc, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if test.running {
+				target := installed
+				if test.stale {
+					target = old
+				}
+				if err := os.Symlink(target, filepath.Join(proc, "exe")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			script := strings.ReplaceAll(string(body), ". /lib/functions.sh", "")
+			script = strings.ReplaceAll(script, "/usr/bin/resproxyd", installed)
+			script = strings.ReplaceAll(script, "/proc/$pid/exe", filepath.Join(dir, "proc")+"/$pid/exe")
+			harness := "extra_command() { :; }\nlogger() { echo LOG; }\n"
+			end := `
+pgrep() { [ -e "$XROUTE_TEST_EXE" ] && echo 599; }
+readlink() {
+	[ "$1" = "$XROUTE_TEST_EXE" ] || return 1
+	if [ "$1" -ef "$XROUTE_TEST_BINARY" ]; then
+		echo "$XROUTE_TEST_BINARY"
+	else
+		echo "$XROUTE_TEST_BINARY (deleted)"
+	fi
+}
+resproxy_update_in_phase() { [ "$XROUTE_TEST_MANAGED" = true ]; }
+restart() {
+	echo RESTART
+	if [ "$XROUTE_TEST_STUCK" != true ]; then
+		ln -sf "$XROUTE_TEST_BINARY" "$XROUTE_TEST_EXE"
+	fi
+}
+activate_package_upgrade
+`
+			path := filepath.Join(dir, "upgrade.sh")
+			if err := os.WriteFile(path, []byte(harness+script+end), 0600); err != nil {
+				t.Fatal(err)
+			}
+			command := exec.Command("sh", path)
+			command.Env = append(os.Environ(), "XROUTE_TEST_BINARY="+installed, "XROUTE_TEST_EXE="+filepath.Join(proc, "exe"))
+			if test.managed {
+				command.Env = append(command.Env, "XROUTE_TEST_MANAGED=true")
+			}
+			if test.remains {
+				command.Env = append(command.Env, "XROUTE_TEST_STUCK=true")
+			}
+			out, err := command.CombinedOutput()
+			if (err != nil) != test.error || (strings.Contains(string(out), "RESTART")) != test.wantRestart {
+				t.Fatalf("incorrect upgrade action: %v, %s", err, out)
+			}
+		})
 	}
 }
 

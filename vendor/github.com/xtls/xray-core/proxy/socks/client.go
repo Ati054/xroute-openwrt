@@ -130,13 +130,22 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 			newCancel()
 		}
 	}, p.Timeouts.ConnectionIdle)
+	defer timer.SetTimeout(0)
 
 	var requestFunc func() error
 	var responseFunc func() error
 	if request.Command == protocol.RequestCommandTCP {
 		requestFunc = func() error {
 			defer timer.SetTimeout(p.Timeouts.DownlinkOnly)
-			return buf.Copy(link.Reader, buf.NewWriter(conn), buf.UpdateActivity(timer))
+			if err := buf.Copy(link.Reader, buf.NewWriter(conn), buf.UpdateActivity(timer)); err != nil {
+				return err
+			}
+			// Forward TCP EOF without closing the response side. Otherwise a
+			// completed upload can keep the SOCKS connection alive until timeout.
+			if writer, ok := stat.TryUnwrapStatsConn(conn).(interface{ CloseWrite() error }); ok {
+				_ = writer.CloseWrite()
+			}
+			return nil
 		}
 		responseFunc = func() error {
 			ob.CanSpliceCopy = 1

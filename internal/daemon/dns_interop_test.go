@@ -80,3 +80,11 @@ func TestDNSInteropOperationalFailureDoesNotPublishFullReadiness(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveredConfigurationDoesNotPublishFullReadiness(t *testing.T) {
+	paths := Paths{RunRoot: t.TempDir(), recoveringConfiguration: true}
+	state := DNSInterop{RequestedMode: "system", EffectiveMode: "system"}
+	if got := filepath.Base(hotRuntimeReadyPath(paths, state)); got != "routes-ready.json" {
+		t.Fatalf("configuration recovery reported as applied: %s", got)
+	}
+}

@@ -88,7 +88,7 @@ func TestLiveYandexStorage(t *testing.T) {
 	settings, _, cleanup := liveYandexSettings(t)
 	defer cleanup()
 
-	storage, err := newTemplateStorage(settings, settings.ProtocolSettings.(*Config))
+	storage, err := newTemplateStorage(context.Background(), settings, settings.ProtocolSettings.(*Config))
 	if err != nil {
 		t.Fatalf("newTemplateStorage: %v", err)
 	}

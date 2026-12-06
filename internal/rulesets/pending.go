@@ -3,13 +3,17 @@ package rulesets
 import "sort"
 
 // PendingSelected describes only downloadable components referenced by routes.
-// Aggregate cards and built-in IP seeds do not need their own downloaded copy.
+// Selected service networks share the same update cycle as domain lists.
 func PendingSelected(selected []string, countries map[string]CountrySelection, snapshot Snapshot) ([]PackStatus, error) {
 	known, err := index()
 	if err != nil {
 		return nil, err
 	}
 	ids, err := selectedPacks(selected, known)
+	if err != nil {
+		return nil, err
+	}
+	networks, err := snapshot.ServiceNetworks.CatalogWithSources(snapshot.ServiceNetworkSources)
 	if err != nil {
 		return nil, err
 	}
@@ -22,8 +26,16 @@ func PendingSelected(selected []string, countries map[string]CountrySelection, s
 		result = append(result, PackStatus{ID: id, State: state, Entries: entries})
 	}
 	for _, id := range ids {
-		if known[id].UpstreamName != "" {
-			add(id, snapshot.Packs[id].Count())
+		entries := snapshot.Packs[id].Count()
+		if len(serviceNetworkFeeds[id]) != 0 {
+			if snapshot.ServiceNetworks == nil && len(snapshot.ServiceNetworkSources[serviceNetworkFeeds[id][0]]) == 0 {
+				add(id, 0)
+				continue
+			}
+			entries += networks.entries(id)
+			add(id, entries)
+		} else if known[id].UpstreamName != "" {
+			add(id, entries)
 		}
 	}
 	for country, choice := range countries {

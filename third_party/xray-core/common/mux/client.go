@@ -28,17 +28,41 @@ type ClientManager struct {
 }
 
 func (m *ClientManager) Dispatch(ctx context.Context, link *transport.Link) error {
+	return m.DispatchWithCompletion(ctx, link, nil)
+}
+
+// Completion belongs to the allocated session, not this asynchronous dispatch
+// call. Readers keep their concrete pipe type and timeout-reader capabilities.
+func (m *ClientManager) DispatchWithCompletion(ctx context.Context, link *transport.Link, complete func()) error {
 	for i := 0; i < 16; i++ {
 		worker, err := m.Picker.PickAvailable()
 		if err != nil {
 			return err
 		}
-		if worker.Dispatch(ctx, link) {
+		if worker.DispatchWithCompletion(ctx, link, complete) {
 			return nil
 		}
 	}
 
 	return errors.New("unable to find an available mux client")
+}
+
+func (m *ClientManager) Close() error {
+	if m == nil {
+		return nil
+	}
+	return common.Close(m.Picker)
+}
+
+func (m *ClientManager) Retire() {
+	if m == nil {
+		return
+	}
+	if picker, ok := m.Picker.(*IncrementalWorkerPicker); ok {
+		picker.retire(false)
+		return
+	}
+	common.Close(m.Picker)
 }
 
 type WorkerPicker interface {
@@ -51,13 +75,42 @@ type IncrementalWorkerPicker struct {
 	access      sync.Mutex
 	workers     []*ClientWorker
 	cleanupTask *task.Periodic
+	closed      bool
+}
+
+func (p *IncrementalWorkerPicker) Close() error {
+	p.retire(true)
+	return nil
+}
+
+func (p *IncrementalWorkerPicker) retire(force bool) {
+	p.access.Lock()
+	p.closed = true
+	workers, periodic := append([]*ClientWorker(nil), p.workers...), p.cleanupTask
+	p.access.Unlock()
+	if periodic != nil {
+		common.Close(periodic)
+	}
+	for _, worker := range workers {
+		if force {
+			worker.Close()
+		} else {
+			worker.Drain()
+		}
+	}
+	for _, worker := range workers {
+		worker.WaitDrained()
+	}
+	p.access.Lock()
+	p.workers = nil
+	p.access.Unlock()
 }
 
 func (p *IncrementalWorkerPicker) cleanupFunc() error {
 	p.access.Lock()
 	defer p.access.Unlock()
 
-	if len(p.workers) == 0 {
+	if p.closed || len(p.workers) == 0 {
 		return errors.New("no worker")
 	}
 
@@ -68,7 +121,7 @@ func (p *IncrementalWorkerPicker) cleanupFunc() error {
 func (p *IncrementalWorkerPicker) cleanup() {
 	var activeWorkers []*ClientWorker
 	for _, w := range p.workers {
-		if !w.Closed() {
+		if !w.Drained() {
 			activeWorkers = append(activeWorkers, w)
 		}
 	}
@@ -88,6 +141,9 @@ func (p *IncrementalWorkerPicker) findAvailable() int {
 func (p *IncrementalWorkerPicker) pickInternal() (*ClientWorker, bool, error) {
 	p.access.Lock()
 	defer p.access.Unlock()
+	if p.closed {
+		return nil, false, errors.New("mux worker picker is closed")
+	}
 
 	idx := p.findAvailable()
 	if idx >= 0 {
@@ -140,20 +196,22 @@ func (f *DialingWorkerFactory) Create() (*ClientWorker, error) {
 	uplinkReader, upLinkWriter := pipe.New(opts...)
 	downlinkReader, downlinkWriter := pipe.New(opts...)
 
-	c, err := NewClientWorker(transport.Link{
+	processDone := make(chan struct{})
+	ctx := session.ContextWithOutbounds(context.Background(), []*session.Outbound{{Target: net.TCPDestination(muxCoolAddress, muxCoolPort)}})
+	ctx, cancel := context.WithCancel(ctx)
+	c, err := newClientWorker(transport.Link{
 		Reader: downlinkReader,
 		Writer: upLinkWriter,
-	}, f.Strategy)
+	}, f.Strategy, processDone, cancel)
 	if err != nil {
+		cancel()
+		close(processDone)
 		return nil, err
 	}
 
 	go func(p proxy.Outbound, d internet.Dialer, c common.Closable) {
-		outbounds := []*session.Outbound{{
-			Target: net.TCPDestination(muxCoolAddress, muxCoolPort),
-		}}
-		ctx := session.ContextWithOutbounds(context.Background(), outbounds)
-		ctx, cancel := context.WithCancel(ctx)
+		defer close(processDone)
+		defer cancel()
 
 		if errP := p.Process(ctx, &transport.Link{Reader: uplinkReader, Writer: downlinkWriter}, d); errP != nil {
 			errC := errors.Cause(errP)
@@ -162,7 +220,6 @@ func (f *DialingWorkerFactory) Create() (*ClientWorker, error) {
 			}
 		}
 		common.Must(c.Close())
-		cancel()
 	}(f.Proxy, f.Dialer, c.done)
 
 	return c, nil
@@ -179,6 +236,10 @@ type ClientWorker struct {
 	done           *done.Instance
 	timer          *time.Ticker
 	strategy       ClientStrategy
+	monitorDone    chan struct{}
+	outputDone     chan struct{}
+	processDone    <-chan struct{}
+	processCancel  context.CancelFunc
 }
 
 var (
@@ -188,6 +249,10 @@ var (
 
 // NewClientWorker creates a new mux.Client.
 func NewClientWorker(stream transport.Link, s ClientStrategy) (*ClientWorker, error) {
+	return newClientWorker(stream, s, nil, nil)
+}
+
+func newClientWorker(stream transport.Link, s ClientStrategy, processDone <-chan struct{}, processCancel context.CancelFunc) (*ClientWorker, error) {
 	stream.Writer = &MutexWriter{Writer: stream.Writer}
 	c := &ClientWorker{
 		sessionManager: NewSessionManager(),
@@ -195,6 +260,10 @@ func NewClientWorker(stream transport.Link, s ClientStrategy) (*ClientWorker, er
 		done:           done.New(),
 		timer:          time.NewTicker(time.Second * 16),
 		strategy:       s,
+		monitorDone:    make(chan struct{}),
+		outputDone:     make(chan struct{}),
+		processDone:    processDone,
+		processCancel:  processCancel,
 	}
 
 	go c.fetchOutput()
@@ -221,10 +290,56 @@ func (m *ClientWorker) WaitClosed() <-chan struct{} {
 }
 
 func (m *ClientWorker) Close() error {
+	if m.processCancel != nil {
+		m.processCancel()
+	}
 	return m.done.Close()
 }
 
+// EOF preserves queued End/data frames. The proxy's normal directional drain
+// finishes the outer transport; no fixed retirement sleep is introduced.
+func (m *ClientWorker) Drain() { common.Close(m.link.Writer) }
+
+func (m *ClientWorker) WaitDrained() {
+	if m.monitorDone != nil {
+		<-m.monitorDone
+	}
+	if m.processDone != nil {
+		<-m.processDone
+	}
+	if m.outputDone != nil {
+		<-m.outputDone
+	}
+}
+
+func (m *ClientWorker) Drained() bool {
+	if m.monitorDone == nil {
+		return false
+	}
+	select {
+	case <-m.monitorDone:
+	default:
+		return false
+	}
+	if m.processDone != nil {
+		select {
+		case <-m.processDone:
+		default:
+			return false
+		}
+	}
+	if m.outputDone != nil {
+		select {
+		case <-m.outputDone:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (m *ClientWorker) monitor() {
+	defer close(m.monitorDone)
 	defer m.timer.Stop()
 
 	for {
@@ -258,6 +373,7 @@ func writeFirstPayload(reader buf.Reader, writer *Writer) error {
 }
 
 func fetchInput(ctx context.Context, s *Session, output buf.Writer) {
+	defer s.FinishInput()
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	transferType := protocol.TransferTypeStream
@@ -310,12 +426,16 @@ func (m *ClientWorker) IsFull() bool {
 }
 
 func (m *ClientWorker) Dispatch(ctx context.Context, link *transport.Link) bool {
+	return m.DispatchWithCompletion(ctx, link, nil)
+}
+
+func (m *ClientWorker) DispatchWithCompletion(ctx context.Context, link *transport.Link, complete func()) bool {
 	if m.IsFull() {
 		return false
 	}
 
 	sm := m.sessionManager
-	s := sm.Allocate(&m.strategy, link.Reader, link.Writer)
+	s := sm.AllocateWithCompletion(&m.strategy, link.Reader, link.Writer, complete)
 	if s == nil {
 		return false
 	}
@@ -379,6 +499,7 @@ func (m *ClientWorker) handleStatusEnd(meta *FrameMetadata, reader *buf.Buffered
 }
 
 func (m *ClientWorker) fetchOutput() {
+	defer close(m.outputDone)
 	defer func() {
 		common.Must(m.done.Close())
 	}()

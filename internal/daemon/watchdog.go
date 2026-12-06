@@ -9,7 +9,10 @@ import (
 	"time"
 )
 
-const procdWatchdogSeconds = 90
+const (
+	procdStartupWatchdogSeconds = 300
+	procdWatchdogSeconds        = 90
+)
 
 type healthProgress struct {
 	origin  time.Time
@@ -76,8 +79,8 @@ func watchProcd(ctx context.Context, instance string, progress *healthProgress, 
 	}
 }
 
-func renewProcdWatchdog(ctx context.Context, instance string) error {
-	payload, err := json.Marshal(map[string]any{"name": "resproxy", "instance": instance, "timeout": procdWatchdogSeconds})
+func setProcdWatchdog(ctx context.Context, instance string, timeout int) error {
+	payload, err := json.Marshal(map[string]any{"name": "resproxy", "instance": instance, "timeout": timeout})
 	if err != nil {
 		return err
 	}
@@ -94,7 +97,7 @@ func renewProcdWatchdog(ctx context.Context, instance string) error {
 	if err = json.Unmarshal(body, &reply); err != nil {
 		return err
 	}
-	if reply.Name != "resproxy" || reply.Instance != instance || reply.Timeout != procdWatchdogSeconds || reply.Mode != 1 {
+	if reply.Name != "resproxy" || reply.Instance != instance || reply.Timeout != timeout || reply.Mode != 1 {
 		return fmt.Errorf("unexpected procd watchdog acknowledgement")
 	}
 	return nil

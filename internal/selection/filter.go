@@ -30,7 +30,7 @@ func (f Filter) Validate() error {
 	}
 	for _, protocol := range f.Protocols {
 		switch protocol {
-		case "vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic", "socks", "http":
+		case "vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic", "socks", "http", "wireguard", "masque", "xdrive":
 		default:
 			return errors.New("invalid node-filter protocol")
 		}
@@ -83,7 +83,11 @@ func (f Filter) matchesNames(node catalog.Node, include, exclude []nameTerm) boo
 		return false
 	}
 	if len(f.Protocols) > 0 && !contains(f.Protocols, strings.ToLower(node.Protocol)) {
-		return false
+		// XDRIVE is an Xray transport, so the filter matches the carrier
+		// independently of the protocol carried over it.
+		if !strings.EqualFold(node.Transport, "xdrive") || !contains(f.Protocols, "xdrive") {
+			return false
+		}
 	}
 	if f.Include == "" && f.Exclude == "" {
 		return true

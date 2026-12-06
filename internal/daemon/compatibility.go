@@ -52,7 +52,7 @@ func InspectCaptureCompatibility(ctx context.Context) CaptureCompatibility {
 }
 
 func inspectCaptureCompatibility(ctx context.Context, ops compatibilityOps) CaptureCompatibility {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	result := CaptureCompatibility{Supported: true}
 	for _, line := range strings.Split(string(ops.release), "\n") {

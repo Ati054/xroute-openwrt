@@ -25,17 +25,26 @@ type fixtureTransport func(*http.Request) (*http.Response, error)
 
 func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 func fixtureSource(t *testing.T, body []byte) (*Source, Choice, *Manifest, *[]githubRelease) {
+	return fixtureSourceForFormat(t, body, "apk")
+}
+
+func fixtureSourceForFormat(t *testing.T, body []byte, format string) (*Source, Choice, *Manifest, *[]githubRelease) {
 	t.Helper()
+	version, manifestName := "0.1.2", "release.json"
+	if format == "ipk" {
+		version, manifestName = "0.1.2-r1", "release-24.10.json"
+	}
 	sum := sha256.Sum256(body)
-	choice := Choice{Version: "0.1.2", Tag: "v0.1.2", Available: true, CheckedAt: time.Now().UTC(), Asset: Asset{Arch: "aarch64_generic", Name: "xroute-openwrt-0.1.2-aarch64_generic.apk", Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:])}}
+	choice := Choice{Version: version, Tag: "v0.1.2", Available: true, CheckedAt: time.Now().UTC(), Asset: Asset{Arch: "aarch64_generic", Name: "xroute-openwrt-" + version + "-aarch64_generic." + format, Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:])}}
 	choice.URL = assetURL(choice.Tag, choice.Asset.Name)
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	manifest := &Manifest{Schema: 1, Version: choice.Version, Tag: choice.Tag, Assets: []Asset{choice.Asset}}
-	releases := []githubRelease{{Tag: choice.Tag, PublishedAt: time.Now().UTC(), Assets: []githubAsset{{Name: "release.json.sig", URL: assetURL(choice.Tag, "release.json.sig"), State: "uploaded", Size: 89}, {Name: "release.json", URL: assetURL(choice.Tag, "release.json"), State: "uploaded", Size: 500}, {Name: choice.Asset.Name, URL: choice.URL, State: "uploaded", Size: choice.Asset.Size}}}}
+	releases := []githubRelease{{Tag: choice.Tag, PublishedAt: time.Now().UTC(), Assets: []githubAsset{{Name: manifestName + ".sig", URL: assetURL(choice.Tag, manifestName+".sig"), State: "uploaded", Size: 89}, {Name: manifestName, URL: assetURL(choice.Tag, manifestName), State: "uploaded", Size: 500}, {Name: choice.Asset.Name, URL: choice.URL, State: "uploaded", Size: choice.Asset.Size}}}}
 	s := NewSource()
+	s.format = format
 	s.SigningKey = public
 	s.Compare = func(_ context.Context, a, b string) (bool, error) { return a != b && a == choice.Version, nil }
 	s.Client.Transport = fixtureTransport(func(r *http.Request) (*http.Response, error) {
@@ -43,9 +52,9 @@ func fixtureSource(t *testing.T, body []byte) (*Source, Choice, *Manifest, *[]gi
 		switch r.URL.String() {
 		case "https://api.github.com/repos/" + Repository + "/releases?per_page=20":
 			payload, _ = json.Marshal(releases)
-		case assetURL(choice.Tag, "release.json"):
+		case assetURL(choice.Tag, manifestName):
 			payload, _ = json.Marshal(manifest)
-		case assetURL(choice.Tag, "release.json.sig"):
+		case assetURL(choice.Tag, manifestName+".sig"):
 			data, _ := json.Marshal(manifest)
 			payload = []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(private, data)) + "\n")
 		case choice.URL:
@@ -56,6 +65,30 @@ func fixtureSource(t *testing.T, body []byte) (*Source, Choice, *Manifest, *[]gi
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(payload)), ContentLength: int64(len(payload)), Header: make(http.Header)}, nil
 	})
 	return s, choice, manifest, &releases
+}
+
+func TestIPKReleaseUsesSeparateSignedManifest(t *testing.T) {
+	body := []byte("fixture IPK")
+	s, want, manifest, releases := fixtureSourceForFormat(t, body, "ipk")
+	installed := Installed{"xroute-openwrt", "0.1.1-r1", "aarch64_generic"}
+	(*releases)[0].Assets = append((*releases)[0].Assets, githubAsset{
+		Name: "release.json", URL: assetURL(want.Tag, "release.json"), Size: 100, State: "uploaded",
+	})
+	got, err := s.Check(t.Context(), installed)
+	if err != nil || !got.Available || got.Asset != want.Asset {
+		t.Fatalf("IPK update = %+v, %v", got, err)
+	}
+	path := filepath.Join(t.TempDir(), "candidate.ipk")
+	if err := s.Download(t.Context(), got, path); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, body) {
+		t.Fatalf("IPK download = %q, %v", data, err)
+	}
+	manifest.Assets[0].Name = "xroute-openwrt-0.1.2-r1-aarch64_generic.apk"
+	if _, err := s.Check(t.Context(), installed); err == nil {
+		t.Fatal("APK accepted in signed IPK manifest")
+	}
 }
 func TestStableReleaseAndCurrentVersion(t *testing.T) {
 	s, choice, _, _ := fixtureSource(t, []byte("fixture APK"))

@@ -29,6 +29,11 @@ import (
 )
 
 type xraySelectorRuntime struct {
+	ownedScope          *xray.CoreScope
+	ownedControl        *ownedHealthControl
+	ownedProbeJob       *ownedProbeJob
+	ownedProbePolicy    *ownedHealthProof
+	ownedPolicyEpoch    string
 	xrayIdentity        dnsroute.Core
 	routeGeneration     uint64
 	routePublisher      func(string, string)
@@ -118,6 +123,7 @@ func newXraySelectorRuntime(opts Options) *xraySelectorRuntime {
 		}
 	}
 	return &xraySelectorRuntime{
+		ownedControl:    newOwnedHealthControl(),
 		opts:            opts,
 		poolCache:       &healthPoolCache{},
 		command:         command,
@@ -141,6 +147,11 @@ func (runtime *xraySelectorRuntime) Reload() (healthPool, bool, error) {
 	if err != nil {
 		return healthPool{}, false, err
 	}
+	if runtime.opts.CoreScope != nil {
+		if err := validateOwnedHealthContract(snapshot.pool); err != nil {
+			return healthPool{}, false, err
+		}
+	}
 	fileSignature, signature := snapshot.fileSignature, snapshot.signature
 	pid := readyProcessPID(runtime.opts.XrayReadyFile, runtime.opts.xrayProcessName())
 	if runtime.opts.XrayReadyFile != "" && (pid != runtime.xrayPID || runtime.poolSignature == "") {
@@ -158,16 +169,38 @@ func (runtime *xraySelectorRuntime) Reload() (healthPool, bool, error) {
 		if err != nil {
 			return healthPool{}, false, err
 		}
-		routeGeneration = runtime.opts.DNSRoutes.Generation(identity)
+		identity, routeGeneration = runtime.opts.DNSRoutes.Capture(identity)
 		if routeGeneration == 0 {
 			return healthPool{}, false, errors.New("DNS route core is not admitted")
 		}
 	}
 	pidChanged := pid != runtime.xrayPID
+	var scope *xray.CoreScope
+	policyEpoch := ""
+	if runtime.opts.CoreScope != nil {
+		if runtime.opts.PolicyGeneration == nil {
+			return healthPool{}, false, errors.New("owned health policy generation unavailable")
+		}
+		policyEpoch = runtime.opts.PolicyGeneration()
+		if policyEpoch == "" || len(policyEpoch) > 256 {
+			return healthPool{}, false, errors.New("owned health policy generation invalid")
+		}
+		scope, err = runtime.opts.CoreScope()
+		if err != nil {
+			return healthPool{}, false, err
+		}
+		if err := scope.Err(); err != nil {
+			return healthPool{}, false, err
+		}
+		if runtime.opts.DNSRoutes != nil && identity.Incarnation != scope.ID {
+			return healthPool{}, false, errors.New("health and DNS core incarnations disagree")
+		}
+		pidChanged = pidChanged || runtime.ownedScope == nil || runtime.ownedScope.ID != scope.ID || runtime.ownedScope.Paths != scope.Paths
+	}
 	if runtime.opts.DNSRoutes != nil {
 		pidChanged = pidChanged || identity != runtime.xrayIdentity || routeGeneration != runtime.routeGeneration
 	}
-	contractChanged := signature != runtime.poolSignature
+	contractChanged := signature != runtime.poolSignature || policyEpoch != runtime.ownedPolicyEpoch
 	// Inventory can fail after the cached generation advances. Deliver its
 	// reset only with a successful pool, including on a later retry.
 	runtime.pendingReset = runtime.pendingReset || pidChanged || contractChanged
@@ -186,6 +219,22 @@ func (runtime *xraySelectorRuntime) Reload() (healthPool, bool, error) {
 	}
 	runtime.poolFileSignature = fileSignature
 	runtime.poolMTimeUnixNano = snapshot.mtime
+	runtime.ownedScope = scope
+	runtime.ownedPolicyEpoch = policyEpoch
+	if scope != nil {
+		runtime.ownedControl.mu.Lock()
+		for selector, proof := range runtime.ownedControl.proofs {
+			if _, ok := runtime.pool.HealthPolicies[selector]; !ok || proof.State.CoreID != scope.ID || proof.Contract != signature || proof.PolicyEpoch != policyEpoch {
+				delete(runtime.ownedControl.proofs, selector)
+			}
+		}
+		for selector, proof := range runtime.ownedControl.authorized {
+			if _, ok := runtime.pool.HealthPolicies[selector]; !ok || proof.State.CoreID != scope.ID || proof.Contract != signature || proof.PolicyEpoch != policyEpoch {
+				delete(runtime.ownedControl.authorized, selector)
+			}
+		}
+		runtime.ownedControl.mu.Unlock()
+	}
 	if pidChanged {
 		runtime.xrayPID = pid
 		runtime.xrayIdentity = identity
@@ -212,7 +261,7 @@ func (runtime *xraySelectorRuntime) Reload() (healthPool, bool, error) {
 	// A restarted monitor has lost its in-memory ownership map while Xray can
 	// still hold earlier handlers. Count them before admitting new generations;
 	// unknown handlers are never removed based on their name alone.
-	if pid > 0 && !runtime.inventoryLoaded {
+	if runtime.opts.CoreScope == nil && pid > 0 && !runtime.inventoryLoaded {
 		if err := runtime.loadDynamicInventory(); err != nil {
 			return healthPool{}, false, err
 		}
@@ -224,11 +273,13 @@ func (runtime *xraySelectorRuntime) Reload() (healthPool, bool, error) {
 	}
 	// Reconcile additions whose selector acknowledgement was lost before
 	// retrying retired handler removal. An uncertain add may have succeeded.
-	runtime.reconcilePendingOutbounds()
-	// Retry deferred handler removal during the ordinary health loop, even
-	// when the selected node remains stable after a transient Xray API error.
-	for policyID := range runtime.retiredByPolicy {
-		runtime.pruneRetiredOutbounds(policyID)
+	if runtime.opts.CoreScope == nil {
+		runtime.reconcilePendingOutbounds()
+		// Retry deferred handler removal during the ordinary health loop, even
+		// when the selected node remains stable after a transient Xray API error.
+		for policyID := range runtime.retiredByPolicy {
+			runtime.pruneRetiredOutbounds(policyID)
+		}
 	}
 	reset := runtime.pendingReset
 	runtime.pendingReset = false
@@ -282,6 +333,9 @@ func (runtime *xraySelectorRuntime) Select(selector, member string) (selectionEr
 }
 
 func (runtime *xraySelectorRuntime) selectProbeMode(selector, member string, isolated bool) (selectionErr error) {
+	if runtime.opts.CoreScope != nil {
+		return runtime.selectOwned(selector, member, isolated)
+	}
 	if selector == runtime.probeSelectorName() {
 		if isolated {
 			if err := lockIsolatedMutation(runtime.requestContext()); err != nil {
@@ -404,6 +458,9 @@ func (runtime *xraySelectorRuntime) selectLocked(selector, member string, isolat
 }
 
 func (runtime *xraySelectorRuntime) Current(selector string) (selected string, selectionErr error) {
+	if runtime.opts.CoreScope != nil {
+		return runtime.currentOwned(selector)
+	}
 	trace := beginHealthStage("current", runtime.stageLane(), selector, "")
 	defer func() {
 		trace.finish(selectionErr == nil)
@@ -512,6 +569,14 @@ func (runtime *xraySelectorRuntime) Current(selector string) (selected string, s
 }
 
 func (runtime *xraySelectorRuntime) selectedRuntimeMember(selector string) (string, error) {
+	if runtime.opts.CoreScope != nil {
+		scope, err := runtime.captureOwnedScope()
+		if err != nil {
+			return "", err
+		}
+		state, err := runtime.readOwnedSelection(scope, selector, false)
+		return state.Tag, err
+	}
 	if runtime.control != nil {
 		member, err := runtime.control.selected(runtime.requestContext(), selector)
 		if err != nil {
@@ -1105,6 +1170,11 @@ func (runtime *xraySelectorRuntime) probe(candidate string, mode xrayProbeMode) 
 }
 
 func (runtime *xraySelectorRuntime) probeWithQualityRequest(candidate string, mode xrayProbeMode, request qualityProbeRequest) (evidence probeEvidence) {
+	if runtime.opts.CoreScope != nil && runtime.ownedProbeJob == nil {
+		return runtime.runOwnedProbe(func(scoped *xraySelectorRuntime) probeEvidence {
+			return scoped.probeWithQualityRequest(candidate, mode, request)
+		})
+	}
 	if mode == xrayQualityProbe && (request.Measurement == qualityMeasurementIsolatedPaired || request.Measurement == qualityMeasurementRoutePaired) {
 		return runtime.probeIsolatedPlanning(candidate, request)
 	}

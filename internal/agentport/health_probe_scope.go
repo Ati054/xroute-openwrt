@@ -6,6 +6,7 @@ import "context"
 // policies while the quality lane is running; a mutable currentPolicy is unsafe.
 type policyProbeScope struct {
 	Policy, Selected, Member string
+	Owned                    *ownedHealthProof
 }
 
 type availabilityProbeRequest struct {
@@ -72,6 +73,9 @@ func (controller *healthController) probeAvailability(policy, node string, reque
 // Selector identity is captured before preparation and checked after HTTP.
 // A handler can remain installed after a different route has become current.
 func (runtime *xraySelectorRuntime) policyProbe(scope policyProbeScope, ctx context.Context, operation func(*xraySelectorRuntime) probeEvidence) probeEvidence {
+	if runtime.opts.CoreScope != nil {
+		return runtime.ownedPolicyProbe(scope, ctx, operation)
+	}
 	policy := scope.Policy
 	scoped := *runtime
 	if ctx != nil {
@@ -128,6 +132,10 @@ func (runtime *responsiveSelectorRuntime) probePolicyIdentity(policy string) str
 func (controller *healthController) probeScope(policy string) policyProbeScope {
 	scope := policyProbeScope{Policy: policy}
 	if item := controller.state[policy]; item != nil && item.RuntimeConfirmed {
+		if item.ownedDecision != nil {
+			proof := *item.ownedDecision
+			scope.Owned = &proof
+		}
 		scope.Selected = item.RuntimeSelected
 		if scope.Selected == "" {
 			scope.Selected = item.Selected

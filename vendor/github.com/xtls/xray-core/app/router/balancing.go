@@ -89,6 +89,7 @@ type Balancer struct {
 	fallbackTag string
 
 	override override
+	revision uint64 // guarded by Router.overrideMu
 }
 
 // PickOutbound picks the tag of a outbound
@@ -151,13 +152,73 @@ func (r *Router) GetPrincipleTarget(tag string) ([]string, error) {
 
 // SetOverrideTarget implements routing.BalancerOverrider
 func (r *Router) SetOverrideTarget(tag, target string) error {
+	return r.SetOverrideTargetContext(context.Background(), tag, target)
+}
+
+func (r *Router) SetOverrideTargetContext(ctx context.Context, tag, target string) error {
 	r.overrideMu.Lock()
 	defer r.overrideMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if b, ok := (*r.balancers.Load())[tag]; ok {
+		if r.overrideSequence == ^uint64(0) {
+			return errors.New("selector revision exhausted")
+		}
 		b.override.Put(target)
+		r.overrideSequence++
+		b.revision = r.overrideSequence
 		return nil
 	}
 	return errors.New("cannot find tag")
+}
+
+// CompareAndSetOverrideTarget checks the previous choice under the same lock
+// as publication, including concurrent legacy API overrides and table reloads.
+func (r *Router) CompareAndSetOverrideTarget(ctx context.Context, tag, expected, target string) (bool, error) {
+	return r.compareAndSetOverrideTarget(ctx, tag, expected, 0, false, target)
+}
+
+func (r *Router) CompareAndSetOverrideTargetVersion(ctx context.Context, tag, expected string, revision uint64, target string) (bool, error) {
+	return r.compareAndSetOverrideTarget(ctx, tag, expected, revision, true, target)
+}
+
+func (r *Router) compareAndSetOverrideTarget(ctx context.Context, tag, expected string, revision uint64, checkRevision bool, target string) (bool, error) {
+	_, _, changed, err := r.CompareAndSetOverrideTargetReceipt(ctx, tag, expected, revision, checkRevision, target)
+	return changed, err
+}
+
+// The receipt belongs to this CAS, even if another writer changes the router
+// immediately after this lock is released. A later read cannot substitute it.
+func (r *Router) CompareAndSetOverrideTargetReceipt(ctx context.Context, tag, expected string, revision uint64, checkRevision bool, target string) (string, uint64, bool, error) {
+	r.overrideMu.Lock()
+	defer r.overrideMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", 0, false, err
+	}
+	b, ok := (*r.balancers.Load())[tag]
+	if !ok {
+		return "", 0, false, errors.New("cannot find tag")
+	}
+	if b.override.Get() != expected || checkRevision && b.revision != revision {
+		return b.override.Get(), b.revision, false, nil
+	}
+	if r.overrideSequence == ^uint64(0) {
+		return "", 0, false, errors.New("selector revision exhausted")
+	}
+	b.override.Put(target)
+	r.overrideSequence++
+	b.revision = r.overrideSequence
+	return target, b.revision, true, nil
+}
+
+func (r *Router) GetOverrideTargetVersion(tag string) (string, uint64, error) {
+	r.overrideMu.RLock()
+	defer r.overrideMu.RUnlock()
+	if b, ok := (*r.balancers.Load())[tag]; ok {
+		return b.override.Get(), b.revision, nil
+	}
+	return "", 0, errors.New("cannot find tag")
 }
 
 // GetOverrideTarget implements routing.BalancerOverrider

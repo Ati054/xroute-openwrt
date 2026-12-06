@@ -16,6 +16,11 @@ type MutexWriter struct {
 	buf.Writer
 }
 
+// Keep the lifecycle methods of the wrapped pipe. Embedding buf.Writer alone
+// hides Close/Interrupt, leaving an idle Mux producer alive after retirement.
+func (w *MutexWriter) Close() error { return common.Close(w.Writer) }
+func (w *MutexWriter) Interrupt()   { common.Interrupt(w.Writer) }
+
 func (w *MutexWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	w.Lock()
 	defer w.Unlock()

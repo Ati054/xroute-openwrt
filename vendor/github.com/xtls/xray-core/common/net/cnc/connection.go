@@ -63,6 +63,12 @@ func ConnectionOnClose(n io.Closer) ConnectionOption {
 	}
 }
 
+func ConnectionUDPPayloadCeiling(size int) ConnectionOption {
+	return func(c *Connection) {
+		c.udpPayloadCeiling = size
+	}
+}
+
 func NewConnection(opts ...ConnectionOption) net.Conn {
 	c := &Connection{
 		done: done.New(),
@@ -84,12 +90,18 @@ func NewConnection(opts ...ConnectionOption) net.Conn {
 }
 
 type Connection struct {
-	reader  *buf.BufferedReader
-	writer  buf.Writer
-	done    *done.Instance
-	onClose io.Closer
-	local   net.Addr
-	remote  net.Addr
+	reader            *buf.BufferedReader
+	writer            buf.Writer
+	done              *done.Instance
+	onClose           io.Closer
+	local             net.Addr
+	remote            net.Addr
+	udpPayloadCeiling int
+}
+
+// UDPPayloadCeiling is an upper bound reported by the outbound, or zero if unknown.
+func (c *Connection) UDPPayloadCeiling() int {
+	return c.udpPayloadCeiling
 }
 
 func (c *Connection) Read(b []byte) (int, error) {

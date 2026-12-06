@@ -52,9 +52,10 @@ func dnsInteropReady(state DNSInterop) bool {
 
 func hotRuntimeReadyPath(paths Paths, state DNSInterop) string {
 	name := "hot-ready.json"
-	if !dnsInteropReady(state) {
-		// Routing may continue with the previous system resolver. Older APK
-		// update helpers must not mistake that degraded state for full readiness.
+	if paths.recoveringConfiguration || !dnsInteropReady(state) {
+		// Older APK update helpers treat hot-ready.json as proof that the
+		// requested configuration took effect. Recovery can only prove that
+		// the previous routing configuration or resolver is running.
 		name = "routes-ready.json"
 	}
 	return filepath.Join(paths.RunRoot, name)

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 target=${1:-/tmp/xroute-ci}
-version=$(sed -n 's/^PKG_VERSION:=\([0-9][0-9.]*\)$/\1/p' Makefile)
+version=$(sed -n 's/^PKG_VERSION:=\([0-9][A-Za-z0-9._+~-]*\)$/\1/p' Makefile)
 pinned=$(sed -n 's/.*core.build=\([a-f0-9]\{40\}\).*/\1/p' Makefile)
 [ -n "$version" ] && [ "${#pinned}" -eq 40 ]
 mkdir -p "$target"

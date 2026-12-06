@@ -41,11 +41,16 @@ type Conn struct {
 	ipConn    *connectip.Conn
 	httpConn  httpConn
 	local     []netip.Addr
+	mtu       int
 	closeOnce sync.Once
 }
 
 func (c *Conn) LocalAddrs() []netip.Addr {
 	return c.local
+}
+
+func (c *Conn) MTU() int {
+	return c.mtu
 }
 
 func (c *Conn) Read(b []byte) (int, error) {
@@ -56,7 +61,7 @@ func (c *Conn) Write(b []byte) (int, error) {
 	icmp, err := c.ipConn.WritePacket(b)
 	if err != nil {
 		if go_errors.Is(err, connectip.ErrMTUTooSmall) {
-			errors.LogWarning(context.Background(), "MASQUE: closing the tunnel as it cannot carry ", MinPacketSize, "-byte packets")
+			errors.LogWarning(context.Background(), "MASQUE: closing the tunnel because the path MTU is too small")
 		} else {
 			errors.LogInfoInner(context.Background(), err, "MASQUE: closing the tunnel as sending failed")
 		}
@@ -110,7 +115,7 @@ func (c *Conn) serveAddressAssignments() {
 				return
 			}
 		}
-		if len(localAddrs(assigned)) > len(c.local) {
+		if c.mtu >= MinPacketSize && len(localAddrs(assigned)) > len(c.local) {
 			errors.LogInfo(context.Background(), "MASQUE: the proxy assigned another IP family, which is used once the tunnel is set up again")
 		}
 	}

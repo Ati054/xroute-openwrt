@@ -20,6 +20,23 @@ func renderSourceOutbound(node catalog.Node) (json.RawMessage, error) {
 		"type": node.Protocol, "server": node.Server, "server_port": node.Port,
 	}
 	switch node.Protocol {
+	case "http", "socks":
+		username, password := node.Credentials["username"], node.Credentials["password"]
+		if username == "" && password != "" || node.Protocol == "socks" && username != "" && password == "" || strings.ContainsAny(username+password, "\r\n\x00") {
+			return nil, errors.New("invalid forward proxy credentials")
+		}
+		if username != "" {
+			outbound["username"], outbound["password"] = username, password
+		}
+		for _, field := range []string{"tls", "transport"} {
+			value, err := optionalObject(node.Settings, field)
+			if err != nil {
+				return nil, err
+			}
+			if len(value) != 0 {
+				outbound[field] = value
+			}
+		}
 	case "vless", "vmess":
 		if node.Credentials["uuid"] == "" {
 			return nil, errors.New("UUID credentials are missing")
@@ -74,6 +91,11 @@ func renderSourceOutbound(node catalog.Node) (json.RawMessage, error) {
 			return nil, err
 		} else if len(tls) != 0 {
 			outbound["tls"] = tls
+		}
+		if hop, err := optionalObject(node.Settings, "udp_hop"); err != nil {
+			return nil, err
+		} else if len(hop) != 0 {
+			outbound["udp_hop"] = hop
 		}
 		if obfs, err := optionalObject(node.Settings, "obfs"); err != nil {
 			return nil, err

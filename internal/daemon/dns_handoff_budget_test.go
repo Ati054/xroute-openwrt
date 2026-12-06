@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -63,32 +64,36 @@ func TestDNSHandoffRecoverySharesDeadlineAndRetainsMarker(t *testing.T) {
 	if err := writeDNSHandoff(path, dnsHandoffState{WasEnabled: true, WasRunning: true}); err != nil {
 		t.Fatal(err)
 	}
-	steps := 0
-	started := time.Now()
-	err := restoreDNSHandoffWithinBudget(path, 150*time.Millisecond, func(ctx context.Context) dnsHandoffOps {
-		var failure error
-		step := func() error {
-			steps++
-			timer := time.NewTimer(60 * time.Millisecond)
-			defer timer.Stop()
-			select {
-			case <-ctx.Done():
-				failure = ctx.Err()
-			case <-timer.C:
+	synctest.Test(t, func(t *testing.T) {
+		const budget = 150 * time.Millisecond
+		const stepDelay = 60 * time.Millisecond
+		steps := 0
+		started := time.Now()
+		err := restoreDNSHandoffWithinBudget(path, budget, func(ctx context.Context) dnsHandoffOps {
+			var failure error
+			step := func() error {
+				steps++
+				timer := time.NewTimer(stepDelay)
+				defer timer.Stop()
+				select {
+				case <-ctx.Done():
+					failure = ctx.Err()
+				case <-timer.C:
+				}
+				return failure
 			}
-			return failure
-		}
-		return dnsHandoffOps{
-			installed: func() bool { return true },
-			enabled:   func() bool { _ = step(); return false },
-			running:   func() bool { _ = step(); return false },
-			action:    func(string) error { return step() },
-			err:       func() error { return failure },
+			return dnsHandoffOps{
+				installed: func() bool { return true },
+				enabled:   func() bool { _ = step(); return false },
+				running:   func() bool { _ = step(); return false },
+				action:    func(string) error { return step() },
+				err:       func() error { return failure },
+			}
+		})
+		if !errors.Is(err, context.DeadlineExceeded) || steps != 3 || time.Since(started) != budget {
+			t.Fatalf("recovery did not honor its shared deadline: steps=%d elapsed=%s err=%v", steps, time.Since(started), err)
 		}
 	})
-	if !errors.Is(err, context.DeadlineExceeded) || steps < 2 || steps > 3 || time.Since(started) > time.Second {
-		t.Fatalf("recovery reset its overall deadline: steps=%d elapsed=%s err=%v", steps, time.Since(started), err)
-	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("unfinished restoration discarded its recovery marker: %v", err)
 	}

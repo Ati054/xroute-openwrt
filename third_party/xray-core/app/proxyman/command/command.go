@@ -2,6 +2,7 @@ package command
 
 import (
 	"context"
+	"strings"
 
 	"github.com/xtls/xray-core/app/commander"
 	"github.com/xtls/xray-core/common"
@@ -12,6 +13,8 @@ import (
 	"github.com/xtls/xray-core/features/outbound"
 	"github.com/xtls/xray-core/proxy"
 	grpc "google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // InboundOperation is the interface for operations that applies to inbound handlers.
@@ -163,13 +166,19 @@ func (s *handlerServer) GetInboundUsersCount(ctx context.Context, request *GetIn
 }
 
 func (s *handlerServer) AddOutbound(ctx context.Context, request *AddOutboundRequest) (*AddOutboundResponse, error) {
-	if err := core.AddOutboundHandler(s.s, request.Outbound); err != nil {
+	if request.Outbound != nil && strings.HasPrefix(request.Outbound.Tag, ownedTagPrefix) {
+		return nil, status.Error(codes.FailedPrecondition, "owned path requires ticket admission")
+	}
+	if err := core.AddOutboundHandlerWithContext(ctx, s.s, request.Outbound); err != nil {
 		return nil, err
 	}
 	return &AddOutboundResponse{}, nil
 }
 
 func (s *handlerServer) RemoveOutbound(ctx context.Context, request *RemoveOutboundRequest) (*RemoveOutboundResponse, error) {
+	if strings.HasPrefix(request.Tag, ownedTagPrefix) {
+		return nil, status.Error(codes.FailedPrecondition, "owned path requires ticket retirement")
+	}
 	return &RemoveOutboundResponse{}, s.ohm.RemoveHandler(ctx, request.Tag)
 }
 
@@ -207,7 +216,8 @@ func (s *handlerServer) ListOutbounds(ctx context.Context, request *ListOutbound
 func (s *handlerServer) mustEmbedUnimplementedHandlerServiceServer() {}
 
 type service struct {
-	v *core.Instance
+	v     *core.Instance
+	paths *ownedPaths
 }
 
 func (s *service) Register(server *grpc.Server) {
@@ -219,6 +229,7 @@ func (s *service) Register(server *grpc.Server) {
 		hs.ohm = om
 	}, false))
 	RegisterHandlerServiceServer(server, hs)
+	registerOwnedPaths(server, s.paths)
 
 	// For compatibility purposes
 	vCoreDesc := HandlerService_ServiceDesc
@@ -229,6 +240,13 @@ func (s *service) Register(server *grpc.Server) {
 func init() {
 	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, cfg interface{}) (interface{}, error) {
 		s := core.MustFromContext(ctx)
-		return &service{v: s}, nil
+		paths, err := newOwnedPaths(s)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.AddFeature(paths); err != nil {
+			return nil, err
+		}
+		return &service{v: s, paths: paths}, nil
 	}))
 }

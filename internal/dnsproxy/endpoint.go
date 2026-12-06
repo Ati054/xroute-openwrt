@@ -13,12 +13,14 @@ import (
 // Endpoint describes one DNS upstream. Plain UDP is intentionally allowed
 // only on the direct-WAN path; the local Xray HTTP inbounds carry TCP streams.
 type Endpoint struct {
-	Protocol    string
-	URL         string
-	Address     string
-	ServerName  string
-	Interface   string // Selected netifd uplink, only for ISP DNS.
-	WANIdentity string // Addresses and default routes that identify this uplink generation.
+	Protocol       string
+	URL            string
+	Address        string
+	ServerName     string
+	Interface      string // Exact interface name for ISP or explicit VPN DNS.
+	InterfaceIndex int    // Pinned system VPN device for explicit VPN DNS.
+	VPNNetwork     string // Acknowledged logical VPN used to verify a recreated device.
+	WANIdentity    string // Addresses and default routes that identify this uplink generation.
 }
 
 func ParseEndpoint(raw string, direct bool) (Endpoint, error) {

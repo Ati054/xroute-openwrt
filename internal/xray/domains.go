@@ -2,6 +2,7 @@ package xray
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 
 	"golang.org/x/net/idna"
@@ -36,13 +37,20 @@ func NormalizeRuleDomain(value string) (string, error) {
 			return "", errors.New("unknown domain expression")
 		}
 	}
-	ascii, err := idna.Lookup.ToASCII(strings.TrimSuffix(name, "."))
+	suffix, wildcard := strings.CutPrefix(name, "*.")
+	if wildcard && prefix != "" {
+		return "", errors.New("use a bare wildcard domain")
+	}
+	ascii, err := idna.Lookup.ToASCII(strings.TrimSuffix(suffix, "."))
 	if err != nil {
 		return "", errors.New("invalid international domain name")
 	}
 	value = prefix + strings.ToLower(ascii)
 	if !validRuleDomain(value) {
 		return "", errors.New("invalid domain name")
+	}
+	if wildcard {
+		return `regexp:^(?:[^.]+\.)+` + regexp.QuoteMeta(value) + `$`, nil
 	}
 	return value, nil
 }

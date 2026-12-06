@@ -223,6 +223,7 @@ type slotWriter struct {
 	slots chan struct{}
 	wg    sync.WaitGroup
 
+	writeMu  sync.Mutex
 	mu       sync.Mutex
 	buf      []byte
 	seq      int64
@@ -257,6 +258,8 @@ func newSlotWriter(ctx context.Context, store slotStore, table slotTable, p para
 }
 
 func (w *slotWriter) Write(p []byte) (int, error) {
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -267,13 +270,19 @@ func (w *slotWriter) Write(p []byte) (int, error) {
 		return 0, io.ErrClosedPipe
 	}
 
-	w.buf = append(w.buf, p...)
-	for len(w.buf) >= w.size {
-		if err := w.flushLocked(); err != nil {
-			return 0, err
+	written := 0
+	for len(p) > 0 {
+		n := min(len(p), w.segmentBytes-len(w.buf))
+		w.buf = append(w.buf, p[:n]...)
+		p = p[n:]
+		written += n
+		for len(w.buf) >= w.size {
+			if err := w.flushLocked(); err != nil {
+				return written, err
+			}
 		}
 	}
-	return len(p), nil
+	return written, nil
 }
 
 func (w *slotWriter) flushLoop() {
@@ -474,6 +483,8 @@ func (w *slotWriter) fail(err error) {
 }
 
 func (w *slotWriter) Close() error {
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
 	w.mu.Lock()
 	if w.closed {
 		w.mu.Unlock()
@@ -627,7 +638,7 @@ func (r *slotReader) run() {
 
 		window := 1
 		if started {
-			window = min(max(int(frontier-head)+slotFetchAhead, slotFetchAhead), len(r.table.Slots))
+			window = min(max(int(frontier-head)+slotFetchAhead, slotFetchAhead), len(r.table.Slots), max(r.concurrency, 2))
 		}
 		for i := range window {
 			seq := head + int64(i)
@@ -761,6 +772,10 @@ func (r *slotReader) fetch(ctx context.Context, seq int64, offset int, f *slotFe
 				r.hit()
 				return
 			case slotMedia:
+				if frame.size <= 0 || frame.size > r.receiveLimit() {
+					f.err = errors.New("peer segment exceeds local XDRIVE receive limit")
+					return
+				}
 				body, bodyErr := r.readBodyHedged(ctx, id, frame.size)
 				if bodyErr == nil && frame.holds(body) {
 					f.body = body
@@ -899,6 +914,7 @@ func (r *slotReader) readHead(ctx context.Context, id string, seq int64) (string
 }
 
 func (r *slotReader) readBodyHedged(ctx context.Context, id string, size int) ([]byte, error) {
+	ctx = context.WithValue(ctx, maxBodyKey{}, int64(size))
 	if slotBodyHedge <= 0 {
 		return r.store.readBody(ctx, id)
 	}

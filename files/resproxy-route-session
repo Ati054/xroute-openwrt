@@ -1,0 +1,236 @@
+#!/bin/sh
+set -eu
+umask 077
+. /usr/libexec/resproxy-session-state
+
+valid_id() {
+	[ "${#1}" -eq 32 ] || return 1
+	case "$1" in *[!a-f0-9]*) return 1 ;; esac
+}
+
+case "${1:-}:$#" in
+	create:1) ;;
+	restored:2|snapshot:2) valid_id "$2" || exit 2 ;;
+	apply:3|confirm:3|rollback:3) valid_id "$2" && valid_id "$3" || exit 2 ;;
+	*) exit 2 ;;
+esac
+
+sessions=/var/run/resproxy/route-sessions
+mkdir -p "$sessions"
+exec 9>"$sessions/lock"
+# Serialize revision checks with the start and end of route transactions.
+flock -x 9
+
+config_revision() {
+	local hash
+	hash=$(sha256sum /etc/config/resproxy) || return 1
+	printf '%s\n' "${hash%% *}"
+}
+
+write_session() {
+	printf '%s\n' "$@" > "$record.tmp" && mv -f "$record.tmp" "$record"
+}
+
+capture_scope() {
+	local projection hash newline='
+'
+	projection=$(printf '%s' "${snapshot:-}" | /usr/bin/ucode /usr/libexec/resproxy-route-projection.uc /etc/config/resproxy "${1:-}" "${sources:-}") || return 1
+	case "$projection" in *"$newline"*) ;; *) return 1 ;; esac
+	new_sources=${projection%%"$newline"*}
+	hash=$(printf '%s\n' "${projection#*"$newline"}" | sha256sum) || return 1
+	new_scope=${hash%% *}
+}
+
+save_revision() {
+	write_session "$1" "${2:-}" "${3:-}" "$scope" "$sources"
+}
+
+can_rebase() {
+	[ -n "$scope" ] && [ "$scope" = "$new_scope" ]
+}
+
+read_snapshot() {
+	ubus -S call uci get "{\"ubus_rpc_session\":\"$sid\",\"config\":\"resproxy\"}"
+}
+
+if [ "$1" = create ]; then
+	# The capability remains usable while rpcd renews an actively edited
+	# session. Reap old records only after their rpcd session is gone.
+	for record in $(find "$sessions" -maxdepth 1 -type f -mmin +30); do
+		old_sid=${record##*/}
+		valid_id "$old_sid" || continue
+		code=0
+		ubus -S call session get "{\"ubus_rpc_session\":\"$old_sid\"}" >/dev/null 2>&1 || code=$?
+		case "$code" in
+			0) touch "$record" ;;
+			4) rm -f "$record" ;; # UBUS_STATUS_NOT_FOUND
+		esac
+	done
+	baseline=$(config_revision)
+	capture_scope
+	[ "$(config_revision)" = "$baseline" ] || exit 1
+	scope=$new_scope
+	sources=$new_sources
+	reply=$(/usr/libexec/resproxy-source-session route-editor)
+	sid=$(printf '%s\n' "$reply" | jsonfilter -e '@.session')
+	valid_id "$sid" || exit 1
+	record="$sessions/$sid"
+	if ! save_revision "$baseline"; then
+		ubus -S call session destroy "{\"ubus_rpc_session\":\"$sid\"}" >/dev/null 2>&1 || :
+		exit 1
+	fi
+	printf '{"session":"%s"}\n' "$sid"
+	exit 0
+fi
+
+operation=$1
+sid=$2
+id=${3:-}
+record="$sessions/$sid"
+[ -f "$record" ] || exit 1
+{
+	read -r baseline
+	read -r active || :
+	read -r provisional || :
+	read -r scope || :
+	read -r sources || :
+} < "$record"
+session_json="{\"ubus_rpc_session\":\"$sid\"}"
+
+case "$operation" in
+	snapshot)
+		changes=$(ubus -S call uci changes "$session_json")
+		first_change=$(printf '%s\n' "$changes" | jsonfilter -e '@.changes.resproxy[0]' || :)
+		current=$(config_revision)
+		if [ -n "$active" ] || foreign_provisional "$sid" "$current" ||
+		   { [ -n "$first_change" ] && [ "$current" = "$baseline" ]; }; then
+			printf '{"status":"dirty"}\n'
+			exit 0
+		fi
+		# Read through the same SID so rpcd overlays its deltas on the new
+		# committed settings. Only a disjoint source/DNS edit can advance a
+		# dirty baseline. Exact file identity is rechecked before publication.
+		snapshot=$(read_snapshot)
+		if [ -n "$first_change" ]; then
+			if ! capture_scope check || ! can_rebase; then
+				printf '{"status":"dirty"}\n'
+				exit 0
+			fi
+		elif [ "$current" != "$baseline" ] || [ -z "$scope" ]; then
+			capture_scope
+		else
+			new_scope=$scope
+			new_sources=$sources
+		fi
+		[ "$(config_revision)" = "$current" ] || exit 1
+		scope=$new_scope
+		sources=$new_sources
+		save_revision "$current"
+		printf '%s\n' "$snapshot"
+		exit 0
+		;;
+	apply)
+		# If rpcd already reverted our exact recorded transaction, release it.
+		if [ -n "$active" ] && [ -n "$provisional" ] && [ "$(config_revision)" = "$baseline" ]; then
+			save_revision "$baseline"
+			forget_provisional "$sid"
+			active=
+		fi
+		[ -z "$active" ] || exit 1
+		current=$(config_revision)
+		if foreign_provisional "$sid" "$current"; then
+			printf '{"status":"busy"}\n'
+			exit 0
+		fi
+	code=0
+	snapshot=$(read_snapshot) || code=$?
+	if [ "$code" -ne 0 ]; then
+		if [ "$code" -eq 6 ] && session_missing "$session_json"; then
+			printf '{"status":"expired"}\n'
+			exit 0
+		fi
+		exit "$code"
+	fi
+		if [ "$current" != "$baseline" ]; then
+		if [ -n "$active" ] || ! capture_scope check || ! can_rebase; then
+				printf '{"status":"conflict"}\n'
+				exit 0
+			fi
+			baseline=$current
+			scope=$new_scope
+			sources=$new_sources
+		fi
+	# A disabled daemon cannot validate an incomplete route. Reject dangling
+	# references in the proposed private snapshot before committing it.
+	code=0
+	printf '%s' "$snapshot" | /usr/bin/ucode /usr/libexec/resproxy-route-projection.uc /etc/config/resproxy route-apply "$id" || code=$?
+	case "$code" in
+		0) ;;
+		2) printf '{"status":"invalid-rules"}\n'; exit 0 ;;
+		*) exit "$code" ;;
+	esac
+		# Store ownership before the RPC. If its reply is lost, rpcd still
+		# permits rollback only from the SID that started this transaction.
+		if [ "$(config_revision)" != "$current" ]; then
+			printf '{"status":"conflict"}\n'
+			exit 0
+		fi
+		save_revision "$baseline" "$id"
+		code=0
+		ubus -S call uci apply "{\"ubus_rpc_session\":\"$sid\",\"rollback\":true,\"timeout\":$rollback_timeout}" >/dev/null || code=$?
+		if [ "$code" -ne 0 ]; then
+			# An explicit rpcd refusal cannot own the provisional transaction.
+			# Leave the record available for rollback on an ambiguous timeout.
+			if [ "$code" -eq 6 ] && [ "$(config_revision)" = "$baseline" ]; then
+				save_revision "$baseline"
+				if session_missing "$session_json"; then
+					printf '{"status":"expired"}\n'
+				else
+					printf '{"status":"busy"}\n'
+				fi
+				exit 0
+			fi
+			exit "$code"
+		fi
+		provisional=$(config_revision)
+		remember_provisional "$sid" "$provisional"
+		[ "$provisional" != "$baseline" ] || exit 1
+		save_revision "$baseline" "$id" "$provisional"
+		;;
+	confirm)
+		[ "$id" = "$active" ] && [ -n "$provisional" ] && [ "$(config_revision)" = "$provisional" ] || exit 1
+		capture_scope
+		[ "$(config_revision)" = "$provisional" ] || exit 1
+		ubus -S call uci confirm "$session_json" >/dev/null
+		forget_provisional "$sid"
+		scope=$new_scope
+		sources=$new_sources
+		save_revision "$provisional"
+		;;
+	rollback)
+		[ "$id" = "$active" ] || exit 1
+		code=0
+		ubus -S call uci rollback "$session_json" >/dev/null || code=$?
+		case "$code" in
+			0|5) ;;
+			4) [ -n "$provisional" ] || exit "$code" ;;
+			*) exit "$code" ;;
+		esac
+		[ "$(config_revision)" = "$baseline" ] || exit 1
+		forget_provisional "$sid"
+		save_revision "$baseline"
+		;;
+	restored)
+		[ -z "$active" ] || exit 1
+		if [ "$(config_revision)" = "$baseline" ]; then
+			reply=$(/usr/libexec/resproxy-route-apply status)
+			if [ "$(config_revision)" = "$baseline" ]; then
+				printf '%s\n' "$reply"
+				exit 0
+			fi
+		fi
+		printf '{"status":"superseded"}\n'
+		exit 0
+		;;
+esac
+printf '{"status":"ok"}\n'

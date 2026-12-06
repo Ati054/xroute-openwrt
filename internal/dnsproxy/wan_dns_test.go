@@ -19,7 +19,7 @@ func TestWANDNSUsesOnlyActiveUplinksAndRejectsLocalLoops(t *testing.T) {
  {"interface":"wan","up":true,"proto":"dhcp","l3_device":"eth1","dns-server":["127.0.0.1","::1","0.0.0.0","224.0.0.1","192.0.2.1","192.0.2.53","192.0.2.54","192.0.2.53"],"route":[{"target":"0.0.0.0","mask":0,"metric":10}]},
  {"interface":"wan6","up":true,"proto":"dhcpv6","l3_device":"eth1","dns-server":["fe80::1","2001:db8::53"],"route":[{"target":"::","mask":0,"metric":20}]}
 ]}`)
-	servers, err := parseWANDNS(body, map[netip.Addr]bool{netip.MustParseAddr("192.0.2.1"): true})
+	servers, err := parseWANDNS(body, map[netip.Addr]bool{netip.MustParseAddr("192.0.2.1"): true}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,9 +27,21 @@ func TestWANDNSUsesOnlyActiveUplinksAndRejectsLocalLoops(t *testing.T) {
 		t.Fatalf("wrong WAN DNS: %v", got)
 	}
 	for _, data := range [][]byte{[]byte(`{"interface":[]}`), []byte(`{"interface":[{"up":true,"proto":"none","l3_device":"tun0","dns-server":["192.0.2.53"],"route":[{"target":"0.0.0.0","mask":0}]}]}`), []byte(`not json`)} {
-		if _, err := parseWANDNS(data, nil); err == nil {
+		if _, err := parseWANDNS(data, nil, nil); err == nil {
 			t.Fatal("missing WAN or invalid data accepted")
 		}
+	}
+}
+
+func TestWANDNSExcludesStaticNetworksOnRenamedVPNTunnels(t *testing.T) {
+	body := []byte(`{"interface":[
+	 {"interface":"overlay","up":true,"proto":"static","l3_device":"office-egress","dns-server":["192.0.2.30"],"route":[{"target":"0.0.0.0","mask":0,"metric":0}]},
+	 {"interface":"bridge","up":true,"proto":"static","l3_device":"remote-p2p","dns-server":["192.0.2.31"],"route":[{"target":"0.0.0.0","mask":0,"metric":1}]},
+	 {"interface":"usbwan","up":true,"proto":"static","l3_device":"zte-usb","dns-server":["192.0.2.53"],"route":[{"target":"0.0.0.0","mask":0,"metric":20}]}
+	]}`)
+	servers, err := parseWANDNS(body, nil, map[string]string{"office-egress": "AmneziaWG", "remote-p2p": "VPN"})
+	if err != nil || len(servers) != 1 || servers[0].Address != "192.0.2.53:53" || servers[0].Interface != "zte-usb" {
+		t.Fatalf("VPN DNS was treated as ISP DNS: %+v, %v", servers, err)
 	}
 }
 
@@ -69,7 +81,7 @@ func TestWANAddressesRefreshOnEventsWithoutRestart(t *testing.T) {
 	defer cancel()
 	changes := make(chan struct{}, 1)
 	done := make(chan struct{})
-	go func() { defer close(done); state.watch(ctx, changes) }()
+	go func() { defer close(done); state.watch(ctx, changes, false) }()
 	version.Store(1)
 	changes <- struct{}{}
 	select {
@@ -111,7 +123,7 @@ func TestWANOneEventRecoversTransientStatusFailureWithoutPolling(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	changes := make(chan struct{}, 1)
-	go state.watch(ctx, changes)
+	go state.watch(ctx, changes, false)
 	changes <- struct{}{}
 	deadline := time.Now().Add(time.Second)
 	for calls.Load() < 3 && time.Now().Before(deadline) {
@@ -137,7 +149,7 @@ func TestWANIdentityIncludesUplinkAndSourceRoute(t *testing.T) {
 	device, source, gateway := "eth1", "192.0.2.2", "192.0.2.1"
 	state.lookup = func(context.Context) ([]Endpoint, error) {
 		body := []byte(`{"interface":[{"interface":"wan","up":true,"proto":"dhcp","l3_device":"` + device + `","ipv4-address":[{"address":"` + source + `","mask":24}],"dns-server":["192.0.2.53"],"route":[{"target":"0.0.0.0","mask":0,"nexthop":"` + gateway + `"}]}]}`)
-		return parseWANDNS(body, nil)
+		return parseWANDNS(body, nil, nil)
 	}
 	state.refresh(t.Context())
 	for _, change := range []func(){func() { device = "eth2" }, func() { source = "192.0.2.3" }, func() { gateway = "192.0.2.254" }} {
@@ -149,7 +161,7 @@ func TestWANIdentityIncludesUplinkAndSourceRoute(t *testing.T) {
 		}
 	}
 	body := []byte(`{"interface":[{"interface":"wan","up":true,"proto":"dhcp","l3_device":"eth1","dns-server":["192.0.2.53"],"route":[{"target":"0.0.0.0","mask":0}]},{"interface":"wan2","up":true,"proto":"dhcp","l3_device":"eth2","dns-server":["192.0.2.53"],"route":[{"target":"0.0.0.0","mask":0}]}]}`)
-	servers, err := parseWANDNS(body, nil)
+	servers, err := parseWANDNS(body, nil, nil)
 	if err != nil || len(servers) != 2 || servers[0].Interface == servers[1].Interface {
 		t.Fatal("same DNS IP on separate WANs was merged")
 	}

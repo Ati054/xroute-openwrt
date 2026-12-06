@@ -15,56 +15,73 @@
     "title": "Overview",
     "order": 10,
     "action": {
-      "type": "view",
-      "path": "resproxy/overview"
+      "type": "template",
+      "path": "xroute-view",
+      "view": "overview"
     }
   },
   "admin/services/resproxy/subscription": {
     "title": "Subscriptions",
     "order": 20,
     "action": {
-      "type": "view",
-      "path": "resproxy/subscription"
+      "type": "template",
+      "path": "xroute-view",
+      "view": "subscription"
     }
   },
   "admin/services/resproxy/routes": {
-    "title": "Route lists",
+    "title": "Routing",
     "order": 30,
     "action": {
-      "type": "view",
-      "path": "resproxy/routes"
+      "type": "template",
+      "path": "xroute-view",
+      "view": "routes"
     }
   },
   "admin/services/resproxy/rulesets": {
-    "title": "Rule databases",
-    "order": 35,
     "action": {
-      "type": "view",
-      "path": "resproxy/rulesets"
+      "type": "template",
+      "path": "xroute-view",
+      "view": "routes"
     }
   },
   "admin/services/resproxy/dns": {
-    "title": "Device DNS",
+    "title": "DNS settings",
     "order": 36,
     "action": {
-      "type": "view",
-      "path": "resproxy/dns"
+      "type": "template",
+      "path": "xroute-view",
+      "view": "dns"
     }
   },
   "admin/services/resproxy/log": {
     "title": "Journal",
     "order": 50,
     "action": {
-      "type": "view",
-      "path": "resproxy/log"
+      "type": "template",
+      "path": "xroute-view",
+      "view": "log"
     }
   },
   "admin/services/resproxy/upgrade": {
     "title": "Package update",
     "order": 60,
     "action": {
-      "type": "view",
-      "path": "resproxy/upgrade"
+      "type": "template",
+      "path": "xroute-view",
+      "view": "upgrade"
+    }
+  },
+  "admin/services/resproxy/translations/*": {
+    "action": {
+      "type": "template",
+      "path": "xroute-translations"
+    }
+  },
+  "admin/services/resproxy/session": {
+    "action": {
+      "type": "template",
+      "path": "xroute-session"
     }
   }
 }

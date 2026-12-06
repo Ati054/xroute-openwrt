@@ -64,4 +64,5 @@ message Config {
   uint32 proxy_protocol = 6;
   repeated Noise noises = 7;
   repeated FinalRuleConfig final_rules = 8;
+  repeated string interface_dns = 9;
 }

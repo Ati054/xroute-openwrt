@@ -10,6 +10,10 @@ import (
 const catalogStorageHeadroom = 64 << 20
 const catalogStorageWriteQuantum = 1 << 20
 
+// OpenWrtReserve leaves room for package state and routing recovery on the
+// router's persistent filesystem, in addition to the next write quantum.
+const OpenWrtReserve = 2 << 20
+
 // The credit bounds unchecked payload growth, not available disk or memory.
 // Every payload, index-sort, merge and manifest write uses Builder.write. A
 // capacity query is therefore amortized over a MiB rather than paid per node.

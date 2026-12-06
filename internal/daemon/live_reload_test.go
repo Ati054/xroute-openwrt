@@ -87,14 +87,15 @@ func TestLiveApplyCombinationsPublishPoolCaptureAndSourceTogether(t *testing.T) 
 // be classified here; they cannot silently inherit an untested Apply behavior.
 func TestEveryConfigFieldHasReviewedApplyImpact(t *testing.T) {
 	live := map[string]bool{"Capture": true, "SubscriptionURL": true, "UpdateMode": true, "UpdateSeconds": true, "MaxNodes": true, "Subscriptions": true, "Policies": true}
-	restart := map[string]bool{"URLTestPlanningMode": true, "Enabled": true, "RouteEnabled": true, "LANInterface": true, "ProviderID": true, "RulesetUpdateMode": true, "RulesetUpdateSeconds": true, "DNSMode": true, "DNSHandoffConfirmed": true, "DNSProxyURL": true, "DNSDirectURL": true, "DNSPort": true, "RuleGroups": true, "Base": true}
+	restart := map[string]bool{"URLTestPlanningMode": true, "Enabled": true, "RouteEnabled": true, "LANInterface": true, "ProviderID": true, "RulesetUpdateMode": true, "RulesetUpdateSeconds": true, "DNSMode": true, "DNSHandoffConfirmed": true, "DNSProxyURL": true, "DNSDirectURL": true, "DNSPort": true, "RuleGroups": true, "RuleFeeds": true, "Base": true}
 	typeOf := reflect.TypeFor[settings.Config]()
-	if len(live)+len(restart) != typeOf.NumField() {
+	graphOnly := map[string]bool{"Cascades": true, "SystemVPNs": true}
+	if len(live)+len(restart)+len(graphOnly) != typeOf.NumField() {
 		t.Fatal("Config fields changed: review the Apply impact table")
 	}
 	for i := 0; i < typeOf.NumField(); i++ {
 		name := typeOf.Field(i).Name
-		if !live[name] && !restart[name] {
+		if !live[name] && !restart[name] && !graphOnly[name] {
 			t.Fatalf("unreviewed field %s", name)
 		}
 		t.Run(name, func(t *testing.T) {
@@ -109,8 +110,10 @@ func TestEveryConfigFieldHasReviewedApplyImpact(t *testing.T) {
 				next.Policies[0].Health.ActiveLivenessSeconds = 5
 			case "Subscriptions":
 				next.Subscriptions[0].URL = "https://new.example.test/feed"
-			case "RuleGroups":
+			case "RuleGroups", "Cascades", "SystemVPNs":
 				field.Set(reflect.MakeSlice(field.Type(), 1, 1))
+			case "RuleFeeds":
+				next.RuleFeeds = map[string]string{"feed": "https://example.test/hosts.txt"}
 			default:
 				switch field.Kind() {
 				case reflect.String:
@@ -126,10 +129,17 @@ func TestEveryConfigFieldHasReviewedApplyImpact(t *testing.T) {
 			if _, allowed := liveReloadBase(previous, next); allowed != live[name] {
 				t.Fatalf("field %s live=%v want=%v", name, allowed, live[name])
 			}
+			wantGraph := graphOnly[name] || name == "Policies"
+			if allowed := graphDerivedSettingsOnly(previous, next); allowed != wantGraph {
+				t.Fatalf("field %s live graph=%v want=%v", name, allowed, wantGraph)
+			}
 			// A safe edit alongside a structural one must not conceal it.
 			next.Policies[0].SelectionOrder = []string{"country:NL"}
 			if _, allowed := liveReloadBase(previous, next); allowed != live[name] {
 				t.Fatalf("mixed field %s live=%v", name, allowed)
+			}
+			if allowed := graphDerivedSettingsOnly(previous, next); allowed != wantGraph {
+				t.Fatalf("mixed field %s live graph=%v want=%v", name, allowed, wantGraph)
 			}
 		})
 	}

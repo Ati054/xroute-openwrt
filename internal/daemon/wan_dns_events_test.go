@@ -53,4 +53,18 @@ func TestWANDNSEventUsesExistingControlSocketAndCoalesces(t *testing.T) {
 		control.mu.Unlock()
 		t.Fatal("WAN event waited for catalogue/configuration work")
 	}
+	<-control.wanChanges
+	config := control.snapshot()
+	config.DNSDirectURL = "https://resolver.example/dns-query"
+	control.update(config)
+	control.handle(reloadRequest{operation: "wan-dns-refresh", ctx: ctx})
+	if len(control.wanChanges) != 0 {
+		t.Fatal("live switch to custom DNS still scheduled ISP discovery")
+	}
+	config.DNSDirectURL = dnsproxy.WANResolverURL
+	control.update(config)
+	control.handle(reloadRequest{operation: "wan-dns-refresh", ctx: ctx})
+	if len(control.wanChanges) != 1 {
+		t.Fatal("live switch to ISP DNS did not restore hotplug discovery")
+	}
 }

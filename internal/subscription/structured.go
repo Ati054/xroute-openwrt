@@ -10,10 +10,23 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Ati054/xroute-openwrt/internal/outbounddefinition"
+
 	yaml "go.yaml.in/yaml/v3"
 )
 
 var errStructuredUnsupported = errors.New("unsupported structured proxy settings")
+
+var errConnectionGraphRequired = &subscriptionParseError{
+	code:    "connection_graph_required",
+	message: "Subscription requires graph import to preserve proxy chains or providers.",
+}
+
+// RequiresConnectionGraph distinguishes a supported graph document from
+// a malformed flat feed without exposing subscription content.
+func RequiresConnectionGraph(err error) bool {
+	return errors.Is(err, errConnectionGraphRequired)
+}
 
 // Only connection entries are imported. Provider routing, DNS, inbounds and
 // scripts must never replace this router's independently configured policy.
@@ -22,22 +35,140 @@ func structuredSubscription(body []byte, maxNodes int, validate func(map[string]
 }
 
 func structuredSubscriptionTo(body []byte, maxNodes int, validate func(map[string]any) error, emit func(map[string]any) error) ([]map[string]any, ParseStats, bool, error) {
-	text := bytes.TrimPrefix(bytes.TrimSpace(body), []byte("\xef\xbb\xbf"))
+	text, inputErr := amneziaShareInput(trimSubscriptionText(body))
+	if inputErr != nil {
+		return nil, ParseStats{Invalid: 1}, true, inputErr
+	}
+	if servers, matched, err := sip008Servers(text); matched {
+		if err != nil {
+			return nil, ParseStats{Invalid: 1}, true, err
+		}
+		var nodes []map[string]any
+		if emit == nil {
+			emit = func(node map[string]any) error {
+				nodes = append(nodes, node)
+				return nil
+			}
+		}
+		stats, err := readSIP008(servers, maxNodes, validate, emit)
+		return nodes, stats, true, err
+	}
+	text = connectionJSON(text)
 	stats := ParseStats{}
+	if node, profile, err := wireGuardQuickNative(text); profile {
+		if err == nil {
+			text, err = canonicalJSON(node)
+		}
+		if err != nil {
+			return nil, ParseStats{Invalid: 1}, true, err
+		}
+	}
 	isJSON := bytes.HasPrefix(text, []byte("{")) || bytes.HasPrefix(text, []byte("["))
-	isYAML := !isJSON && (bytes.HasPrefix(text, []byte("proxies:")) || bytes.Contains(text, []byte("\nproxies:")))
+	isYAML := !isJSON && isStructuredSubscriptionYAML(text)
 	if !isJSON && !isYAML {
 		return nil, stats, false, nil
 	}
+	if isJSON {
+		var err error
+		text, err = normalizeLegacyFragmentFeed(text)
+		if err != nil {
+			return nil, stats, true, errConnectionGraphRequired
+		}
+	}
 	nodes := make([]map[string]any, 0, 64)
 	accepted := 0
+	seenProfiles := map[[2]string]bool{}
 	var emitErr error
-	appendNode := func(raw map[string]any) {
+	var appendNode func(map[string]any)
+	appendNode = func(raw map[string]any) {
 		if emitErr != nil {
+			return
+		}
+		if outbound, usque, err := usqueOutbound(raw); usque {
+			if err != nil {
+				stats.Invalid++
+				return
+			}
+			raw = outbound
+		}
+		if profile, ok := raw["outbounds"].([]any); ok && value(raw, "protocol", "type") == "" {
+			// A repeated complete client profile contributes its connections
+			// once, even if its provider routing or outbound order differs.
+			variant, err := xrayProfileVariantScope(profile)
+			if err != nil {
+				emitErr = err
+				return
+			}
+			key := [2]string{xrayProfileBaseScope(value(raw, "remarks", "remark"), profile), variant}
+			if seenProfiles[key] {
+				return
+			}
+			seenProfiles[key] = true
+			for _, entry := range profile {
+				connection := object(entry)
+				if connection == nil || connection["outbounds"] != nil {
+					emitErr = graphFailure("invalid-profile")
+					return
+				}
+				connection = cloneJSONObject(connection)
+				if name := value(raw, "remarks", "remark"); name != "" {
+					connection["_display_name"] = name
+				}
+				appendNode(connection)
+			}
+			return
+		}
+		switch value(raw, "type") {
+		case "select", "selector", "url-test", "urltest", "fallback":
+			emitErr = errConnectionGraphRequired
+			return
+		}
+		if hasStructuredDependency(raw) {
+			emitErr = errConnectionGraphRequired
+			return
+		}
+		// Reference fields can also be inside an XHTTP download's nested
+		// stream settings. Skipping that row would publish a partial source.
+		if refs, err := outbounddefinition.References(raw); err != nil || len(refs) != 0 {
+			emitErr = errConnectionGraphRequired
+			return
+		}
+		// Bare policy built-ins are not connection endpoints. Full client
+		// profiles commonly include them alongside the actual proxy.
+		if plainPolicyBuiltin(raw) {
+			return
+		}
+		if entries, split, err := splitNativeEndpoints(raw); split {
+			if err != nil {
+				stats.Invalid++
+				return
+			}
+			for _, entry := range entries {
+				appendNode(entry)
+			}
 			return
 		}
 		if maxNodes > 0 && accepted >= maxNodes {
 			stats.Limited++
+			return
+		}
+		if node, handled, err := nativeStructuredNode(raw); handled {
+			if errors.Is(err, errStructuredUnsupported) {
+				stats.Unsupported++
+				return
+			}
+			if err != nil || validate != nil && validate(node) != nil {
+				stats.Invalid++
+				return
+			}
+			if emit != nil {
+				if emitErr = emit(node); emitErr != nil {
+					return
+				}
+			} else {
+				nodes = append(nodes, node)
+			}
+			accepted++
 			return
 		}
 		links, err := structuredLinks(raw)
@@ -71,6 +202,14 @@ func structuredSubscriptionTo(body []byte, maxNodes int, validate func(map[strin
 	}
 	var err error
 	if isJSON {
+		var profileHeader struct {
+			Remarks string `json:"remarks"`
+			Remark  string `json:"remark"`
+		}
+		// Decode only the two header fields; unknown arrays are skipped by the
+		// JSON scanner without materializing the complete subscription tree.
+		_ = json.Unmarshal(text, &profileHeader)
+		profileLabel := firstNonEmpty(profileHeader.Remarks, profileHeader.Remark)
 		decoder := json.NewDecoder(bytes.NewReader(text))
 		decoder.UseNumber()
 		first, e := decoder.Token()
@@ -87,12 +226,13 @@ func structuredSubscriptionTo(body []byte, maxNodes int, validate func(map[strin
 					stats.Invalid++
 					continue
 				}
-				var value map[string]any
-				d := json.NewDecoder(bytes.NewReader(raw))
-				d.UseNumber()
-				if err := d.Decode(&value); err != nil || value == nil {
+				value, decodeErr := outbounddefinition.Decode(raw)
+				if decodeErr != nil {
 					stats.Invalid++
 					continue
+				}
+				if profileLabel != "" {
+					value["_display_name"] = profileLabel
 				}
 				appendNode(value)
 			}
@@ -103,13 +243,15 @@ func structuredSubscriptionTo(body []byte, maxNodes int, validate func(map[strin
 		case json.Delim('['):
 			err = readArray()
 		case json.Delim('{'):
+			hasEntries, endpoint, usque := false, false, false
 			for decoder.More() {
 				key, e := decoder.Token()
 				if e != nil {
 					err = e
 					break
 				}
-				if key == "outbounds" || key == "proxies" {
+				if key == "outbounds" || key == "proxies" || key == "endpoints" {
+					hasEntries = true
 					token, e := decoder.Token()
 					if e != nil || token != json.Delim('[') {
 						err = errors.New("proxy entries must be an array")
@@ -119,14 +261,37 @@ func structuredSubscriptionTo(body []byte, maxNodes int, validate func(map[strin
 						break
 					}
 				} else {
+					endpoint = endpoint || key == "protocol" || key == "type"
+					usque = usque || key == "endpoint_pub_key"
 					var ignored json.RawMessage
 					if err = decoder.Decode(&ignored); err != nil {
 						break
+					}
+					if key == "proxy-providers" || key == "proxy-groups" {
+						entries := json.NewDecoder(bytes.NewReader(ignored))
+						want := json.Delim('{')
+						if key == "proxy-groups" {
+							want = '['
+						}
+						kind, e := entries.Token()
+						if e != nil || kind != nil && (kind != want || entries.More()) {
+							return nil, stats, true, errConnectionGraphRequired
+						}
 					}
 				}
 			}
 			if err == nil {
 				_, err = decoder.Token()
+			}
+			if err == nil && (endpoint || usque) && !hasEntries {
+				if len(text) > 64<<10 {
+					return nil, stats, true, errors.New("Single connection exceeds the structured entry limit")
+				}
+				var entry map[string]any
+				entry, err = outbounddefinition.Decode(text)
+				if err == nil {
+					appendNode(entry)
+				}
 			}
 		default:
 			err = errors.New("invalid root")
@@ -152,7 +317,18 @@ func structuredSubscriptionTo(body []byte, maxNodes int, validate func(map[strin
 			} else {
 				root := document.Content[0]
 				for i := 0; i+1 < len(root.Content); i += 2 {
-					if root.Content[i].Value == "proxies" {
+					switch root.Content[i].Value {
+					case "proxy-providers":
+						providers := root.Content[i+1]
+						if providers.Tag != "!!null" && (providers.Kind != yaml.MappingNode || len(providers.Content) != 0) {
+							return nil, stats, true, errConnectionGraphRequired
+						}
+					case "proxy-groups":
+						groups := root.Content[i+1]
+						if groups.Tag != "!!null" && (groups.Kind != yaml.SequenceNode || len(groups.Content) != 0) {
+							return nil, stats, true, errConnectionGraphRequired
+						}
+					case "proxies":
 						if proxies != nil {
 							err = errors.New("duplicate proxies key")
 							break
@@ -166,10 +342,6 @@ func structuredSubscriptionTo(body []byte, maxNodes int, validate func(map[strin
 					err = errors.New("proxy entries must be an array")
 				} else {
 					for _, entry := range proxies.Content {
-						if maxNodes > 0 && accepted >= maxNodes {
-							stats.Limited++
-							continue
-						}
 						count := 0
 						if !boundedYAMLNode(entry, 0, &count, map[*yaml.Node]bool{}) {
 							stats.Invalid++
@@ -199,7 +371,37 @@ func structuredSubscriptionTo(body []byte, maxNodes int, validate func(map[strin
 	return nodes, stats, true, nil
 }
 
+func isStructuredSubscriptionYAML(body []byte) bool {
+	return containsStructuredYAMLKey(body, "proxies:") || containsStructuredYAMLKey(body, "proxy-providers:") || containsStructuredYAMLKey(body, "proxy-groups:")
+}
+
+func containsStructuredYAMLKey(body []byte, key string) bool {
+	return bytes.HasPrefix(body, []byte(key)) || bytes.Contains(body, []byte("\n"+key))
+}
+
 func object(v any) map[string]any { m, _ := v.(map[string]any); return m }
+
+func plainPolicyBuiltin(raw map[string]any) bool {
+	kind := value(raw, "protocol", "type")
+	if kind != "freedom" && kind != "blackhole" && kind != "direct" && kind != "block" {
+		return false
+	}
+	for key, item := range raw {
+		switch key {
+		case "tag", "name", "protocol", "type", "_display_name":
+		case "settings":
+			if item != nil && len(object(item)) != 0 {
+				return false
+			}
+			if item != nil && object(item) == nil {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
 func textValue(v any) string {
 	switch x := v.(type) {
 	case string:
@@ -251,14 +453,17 @@ func structuredLinks(raw map[string]any) ([]string, error) {
 	if kind == "ss" {
 		kind = "shadowsocks"
 	}
-	if kind != "vless" && kind != "vmess" && kind != "trojan" && kind != "shadowsocks" && kind != "hysteria2" {
+	if kind == "socks5" {
+		kind = "socks"
+	}
+	if kind != "vless" && kind != "vmess" && kind != "trojan" && kind != "shadowsocks" && kind != "hysteria2" && kind != "http" && kind != "socks" {
 		return nil, errStructuredUnsupported
 	}
 	if value(raw, "detour", "dialer-proxy") != "" || on(object(raw["multiplex"])["enabled"]) || on(object(raw["smux"])["enabled"]) {
 		return nil, errStructuredUnsupported
 	}
 
-	if len(object(raw["ech-opts"])) > 0 || value(raw, "client-cert", "client-key", "certificate", "certificate-path") != "" {
+	if value(raw, "client-cert", "client-key", "certificate", "certificate-path") != "" {
 		return nil, errStructuredUnsupported
 	}
 	if value(raw, "packet-encoding") != "" && value(raw, "packet-encoding") != "xudp" {
@@ -280,9 +485,6 @@ func structuredLinks(raw map[string]any) ([]string, error) {
 		}
 		put(q, "alpn", listValue(tls["alpn"]))
 		put(q, "fp", value(object(tls["utls"]), "fingerprint"))
-		if len(object(tls["ech"])) > 0 && on(object(tls["ech"])["enabled"]) {
-			return nil, errStructuredUnsupported
-		}
 		if tls["certificate_public_key_sha256"] != nil || tls["certificate"] != nil || tls["certificate_path"] != nil {
 			return nil, errStructuredUnsupported
 		}
@@ -312,12 +514,18 @@ func structuredLinks(raw map[string]any) ([]string, error) {
 			put(q, "sid", value(reality, "short-id"))
 		}
 	}
-	put(q, "pcs", listValue(raw["pinnedPeerCertSha256"]))
-	if kind == "vless" && value(raw, "encryption") != "" && value(raw, "encryption") != "none" {
-		return nil, errStructuredUnsupported
+	ech, err := structuredECH(kind, raw, tls)
+	if err != nil {
+		return nil, err
 	}
+	put(q, "ech", ech)
+	put(q, "pcs", listValue(raw["pinnedPeerCertSha256"]))
 	put(q, "flow", value(raw, "flow"))
-	put(q, "encryption", value(raw, "security", "cipher"))
+	if kind == "vless" {
+		put(q, "encryption", value(raw, "encryption"))
+	} else {
+		put(q, "encryption", value(raw, "security", "cipher"))
+	}
 	put(q, "alterId", value(raw, "alter_id", "alterId"))
 	transport := object(raw["transport"])
 	network := value(transport, "type")
@@ -346,8 +554,16 @@ func structuredLinks(raw map[string]any) ([]string, error) {
 			return nil, errStructuredUnsupported
 		}
 	}
-	if network == "xhttp" && len(object(options["extra"])) > 0 {
-		return nil, errStructuredUnsupported
+	if network == "xhttp" && options["extra"] != nil {
+		extra := object(options["extra"])
+		if kind != "vless" || extra == nil {
+			return nil, errStructuredUnsupported
+		}
+		data, err := canonicalJSON(extra)
+		if err != nil {
+			return nil, errStructuredUnsupported
+		}
+		put(q, "extra", string(data))
 	}
 	put(q, "path", value(options, "path"))
 	put(q, "serviceName", value(options, "service_name", "grpc-service-name"))
@@ -372,14 +588,36 @@ func structuredLinks(raw map[string]any) ([]string, error) {
 		}
 		put(q, "upmbps", value(raw, "up_mbps"))
 		put(q, "downmbps", value(raw, "down_mbps"))
+		put(q, "ports", value(raw, "ports"))
+		put(q, "hop-interval", value(raw, "hop-interval"))
+		if err := applySingBoxHysteriaHop(q, raw); err != nil {
+			return nil, err
+		}
 	}
 	password := value(raw, "password", "auth")
 	credential := value(raw, "uuid")
+	if kind == "http" || kind == "socks" {
+		if version := value(raw, "version"); kind == "socks" && version != "" && version != "5" {
+			return nil, errStructuredUnsupported
+		}
+		if len(object(raw["headers"])) > 0 {
+			return nil, errStructuredUnsupported
+		}
+		credential = value(raw, "username")
+	}
 	if kind == "trojan" || kind == "hysteria2" {
 		credential = password
 	}
 	scheme := kind
 	user := url.User(credential)
+	if kind == "http" || kind == "socks" {
+		user = nil
+		if credential != "" {
+			user = url.UserPassword(credential, password)
+		} else if password != "" {
+			return nil, errors.New("missing proxy username")
+		}
+	}
 	if kind == "shadowsocks" {
 		scheme = "ss"
 		user = url.UserPassword(value(raw, "method", "cipher"), password)
@@ -387,6 +625,9 @@ func structuredLinks(raw map[string]any) ([]string, error) {
 	}
 	host := value(raw, "server")
 	port := value(raw, "server_port", "port")
+	if kind == "hysteria2" && port == "" && q.Get("ports") != "" {
+		port = "443"
+	}
 	if host == "" || port == "" {
 		return nil, errors.New("missing endpoint")
 	}
@@ -401,7 +642,10 @@ func xrayStructuredLinks(raw map[string]any) ([]string, error) {
 	}
 	settings := object(raw["settings"])
 	stream := object(raw["streamSettings"])
-	if kind != "vless" && kind != "vmess" && kind != "trojan" && kind != "shadowsocks" && kind != "hysteria2" {
+	if kind != "vless" && kind != "vmess" && kind != "trojan" && kind != "shadowsocks" && kind != "hysteria2" && kind != "http" && kind != "socks" {
+		return nil, errStructuredUnsupported
+	}
+	if (kind == "http" || kind == "socks") && len(object(settings["headers"])) > 0 {
 		return nil, errStructuredUnsupported
 	}
 	if value(object(raw["proxySettings"]), "tag") != "" || on(object(raw["mux"])["enabled"]) {
@@ -436,7 +680,10 @@ func xrayStructuredLinks(raw map[string]any) ([]string, error) {
 				links = append(links, "")
 				continue
 			}
-			node := map[string]any{"type": kind, "server": server["address"], "port": server["port"], "uuid": user["id"], "password": user["password"], "method": user["method"], "security": user["security"], "alterId": user["alterId"], "flow": user["flow"], "tag": raw["tag"], "network": stream["network"]}
+			node := map[string]any{"type": kind, "server": server["address"], "port": server["port"], "uuid": user["id"], "password": user["password"], "method": user["method"], "security": user["security"], "alterId": user["alterId"], "flow": user["flow"], "tag": value(raw, "_display_name", "tag"), "network": value(stream, "network", "method")}
+			if kind == "http" || kind == "socks" {
+				node["username"], node["password"] = user["user"], user["pass"]
+			}
 			security := value(stream, "security")
 			tls := object(stream[security+"Settings"])
 			if security != "" && security != "none" && security != "tls" && security != "reality" {

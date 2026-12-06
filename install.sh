@@ -39,15 +39,19 @@ check_ram() {
 }
 stop_setup_watchdog() {
  if [ -n "$setup_watchdog_pid" ]; then
-  kill "$setup_watchdog_pid" 2>/dev/null || :; wait "$setup_watchdog_pid" 2>/dev/null || :
+  # Stop the session leader even if it has not finished setsid yet, then
+  # remove the whole group so a timer cannot survive a fast apk exit.
+  kill -KILL "$setup_watchdog_pid" 2>/dev/null || :
+  kill -KILL "-$setup_watchdog_pid" 2>/dev/null || :
+  wait "$setup_watchdog_pid" 2>/dev/null || :
   setup_watchdog_pid=
  fi
 }
 stop_setup() {
  stop_setup_watchdog
  if [ -n "$setup_pid" ]; then
-  kill -KILL "-$setup_pid" 2>/dev/null || :
   kill -KILL "$setup_pid" 2>/dev/null || :
+  kill -KILL "-$setup_pid" 2>/dev/null || :
   wait "$setup_pid" 2>/dev/null || :
   setup_pid=
  fi
@@ -55,17 +59,24 @@ stop_setup() {
 run_bounded() {
  seconds=$1; shift
  command -v setsid >/dev/null || { echo 'Install curl with apk add curl, then run the installer again.' >&2; return 1; }
+ # Delay exit only until both child identities are available to cleanup.
+ setup_signal=0
+ trap 'setup_signal=130' INT
+ trap 'setup_signal=143' TERM
+ trap 'setup_signal=129' HUP
  setsid "$@" &
  setup_pid=$!
- (
-  timer_pid=
-  trap 'if [ -n "$timer_pid" ]; then kill "$timer_pid" 2>/dev/null || :; wait "$timer_pid" 2>/dev/null || :; fi; exit 0' TERM INT HUP
-  sleep "$seconds" & timer_pid=$!; wait "$timer_pid" || exit 0
-  kill -TERM "-$setup_pid" 2>/dev/null || exit 0
-  sleep 2 & timer_pid=$!; wait "$timer_pid" || exit 0
-  kill -KILL "-$setup_pid" 2>/dev/null || :
- ) &
+ setsid /bin/sh -c '
+  sleep "$1" || exit 0
+  kill -TERM "-$2" 2>/dev/null || exit 0
+  sleep 2 || exit 0
+  kill -KILL "-$2" 2>/dev/null || :
+ ' setup-watchdog "$seconds" "$setup_pid" </dev/null >/dev/null 2>&1 &
  setup_watchdog_pid=$!
+ trap 'exit 130' INT
+ trap 'exit 143' TERM
+ trap 'exit 129' HUP
+ [ "$setup_signal" = 0 ] || exit "$setup_signal"
  result=0; wait "$setup_pid" || result=$?
  stop_setup
  return "$result"
@@ -195,9 +206,15 @@ if is_installed; then
  cp "$work/payload/usr/libexec/sb-gateway-upgrade" "$work/upgrade"
  chmod 700 "$work/upgrade"
  rm -rf "$work/payload"
- [ ! -e /var/run/sb-gateway-upgrade/busy ] || { echo 'Another update is in progress.' >&2; exit 1; }
- mv "$work/package.apk" /tmp/sb-gateway-upgrade.apk
- /bin/sh "$work/upgrade" start "$sha"
+ if /bin/sh "$work/upgrade" supports-local-input >/dev/null 2>&1; then
+  /bin/sh "$work/upgrade" start-local "$sha" "$work/package.apk"
+ else
+  # Older signed APKs can still be supplied using --local.
+  /bin/sh "$work/upgrade" status >/dev/null 2>&1 || :
+  [ ! -e /var/run/sb-gateway-upgrade/busy ] || { echo 'Another update is in progress.' >&2; exit 1; }
+  mv "$work/package.apk" /tmp/sb-gateway-upgrade.apk
+  /bin/sh "$work/upgrade" start "$sha"
+ fi
  echo 'Update started. Open XRoute > Update in LuCI for its status.'
 else
  mkdir -p /etc/apk/keys

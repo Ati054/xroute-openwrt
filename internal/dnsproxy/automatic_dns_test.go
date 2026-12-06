@@ -8,6 +8,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -27,14 +28,27 @@ type automaticDNSFixture struct {
 
 func newAutomaticDNSFixture(t *testing.T) *automaticDNSFixture {
 	t.Helper()
-	tcp, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	udp, err := net.ListenPacket("udp4", tcp.Addr().String())
-	if err != nil {
+	var tcp net.Listener
+	var udp net.PacketConn
+	var err error
+	for range 8 {
+		tcp, err = net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// TCP and UDP allocate ports independently. A TCP ephemeral port
+		// can already be in use for UDP by another local test.
+		udp, err = net.ListenPacket("udp4", tcp.Addr().String())
+		if err == nil {
+			break
+		}
 		tcp.Close()
-		t.Fatal(err)
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatal(err)
+		}
+	}
+	if err != nil {
+		t.Fatalf("could not reserve the same TCP and UDP DNS fixture port: %v", err)
 	}
 	f := &automaticDNSFixture{endpoint: Endpoint{Protocol: "dns", Address: tcp.Addr().String()}}
 	f.tcpAnswers.Store(true)

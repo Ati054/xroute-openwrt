@@ -29,49 +29,30 @@ type Inventory struct {
 	Addresses  []AutomaticIP `json:"addresses"`
 }
 type link struct {
-	Name  string   `json:"ifname"`
-	Flags []string `json:"flags"`
-	Info  struct {
-		Kind string `json:"info_kind"`
-	} `json:"linkinfo"`
+	name  string
+	kind  string
+	up    bool
+	index int
 }
 
 // Read active kernel state and VPN sockets, never private keys or persisted configuration.
 func Discover(ctx context.Context) Inventory {
-	var links []link
-	linkBody := command(ctx, "ip", "-j", "-d", "link", "show")
-	if json.Unmarshal(linkBody, &links) != nil || len(links) == 0 {
+	return discover(ctx, DiscoverVPNKinds(ctx), true)
+}
+
+// DiscoverVPNEndpoints reads the VPN devices and outer peers that affect
+// capture rules. Tunnel prefixes are already tracked by the kernel FIB.
+func DiscoverVPNEndpoints(ctx context.Context) Inventory {
+	return discover(ctx, DiscoverVPNKinds(ctx), false)
+}
+
+func discover(ctx context.Context, kinds map[string]string, includeRoutes bool) Inventory {
+	if kinds == nil {
 		return Inventory{}
 	}
-	result, kinds := Inventory{Complete: true, Interfaces: []string{}, Addresses: []AutomaticIP{}}, map[string]string{}
-	for _, l := range links {
-		if !interfaceName.MatchString(l.Name) || !contains(l.Flags, "UP") {
-			continue
-		}
-		kind := l.Info.Kind
-		switch kind {
-		case "wireguard":
-			kind = "WireGuard"
-		case "tun":
-			kind = "VPN"
-		case "xfrm", "vti", "vti6":
-			kind = "IPsec"
-		default:
-			if _, err := os.Stat(filepath.Join("/sys/class/net", l.Name, "tun_flags")); err != nil {
-				continue
-			}
-			kind = "VPN"
-		}
-		if strings.HasPrefix(l.Name, "tailscale") {
-			kind = "Tailscale"
-		}
-		result.Interfaces = append(result.Interfaces, l.Name)
-		kinds[l.Name] = kind
-	}
-	if len(kinds) > 0 {
-		for _, family := range []string{"-4", "-6"} {
-			result.Addresses = append(result.Addresses, routeAddresses(command(ctx, "ip", family, "-j", "route", "show", "table", "all"), kinds)...)
-		}
+	result := Inventory{Complete: true, Interfaces: []string{}, Addresses: []AutomaticIP{}}
+	for name := range kinds {
+		result.Interfaces = append(result.Interfaces, name)
 	}
 	if len(kinds) > 0 {
 		if _, err := exec.LookPath("wg"); err == nil {
@@ -79,21 +60,73 @@ func Discover(ctx context.Context) Inventory {
 			if peers == nil {
 				result.Complete = false
 			}
-			result.Addresses = append(result.Addresses, wireGuardAddresses(peers, kinds)...)
+			result.Addresses = append(result.Addresses, wireGuardAddresses(peers, kinds, "WireGuard")...)
+		}
+		var amneziaKernel bool
+		var amneziaPossible bool
+		for _, kind := range kinds {
+			amneziaKernel = amneziaKernel || kind == "AmneziaWG"
+			amneziaPossible = amneziaPossible || kind == "AmneziaWG" || kind == "VPN"
+		}
+		if _, err := exec.LookPath("awg"); err == nil && amneziaPossible {
+			peers := command(ctx, "awg", "show", "all", "endpoints")
+			if peers == nil && amneziaKernel {
+				result.Complete = false
+			}
+			result.Addresses = append(result.Addresses, wireGuardAddresses(peers, kinds, "AmneziaWG")...)
 		}
 	}
 	result.Addresses = append(result.Addresses, socketAddresses("/proc")...)
+	// Peers require explicit capture exclusions. Route inventory is diagnostic
+	// and must not exhaust the shared cap before those exclusions are admitted.
+	if includeRoutes && len(kinds) > 0 {
+		for _, family := range []string{"-4", "-6"} {
+			result.Addresses = append(result.Addresses, routeAddresses(command(ctx, "ip", family, "-j", "route", "show", "table", "all"), kinds)...)
+		}
+	}
 	result.Addresses = uniqueAddresses(result.Addresses)
 	sort.Strings(result.Interfaces)
 	return result
 }
-func contains(values []string, want string) bool {
-	for _, v := range values {
-		if v == want {
-			return true
-		}
+
+// DiscoverVPNKinds classifies active devices using their kernel link kind.
+// Nil means the link inventory could not be read within the caller's budget.
+func DiscoverVPNKinds(ctx context.Context) map[string]string {
+	links := kernelLinks(ctx)
+	if len(links) == 0 {
+		return nil
 	}
-	return false
+	return activeVPNKinds(links)
+}
+
+func activeVPNKinds(links []link) map[string]string {
+	kinds := make(map[string]string)
+	for _, l := range links {
+		if !interfaceName.MatchString(l.name) || !l.up {
+			continue
+		}
+		kind := l.kind
+		switch kind {
+		case "wireguard":
+			kind = "WireGuard"
+		case "amneziawg":
+			kind = "AmneziaWG"
+		case "tun", "tuntap":
+			kind = "VPN"
+		case "xfrm", "vti", "vti6":
+			kind = "IPsec"
+		default:
+			if _, err := os.Stat(filepath.Join("/sys/class/net", l.name, "tun_flags")); err != nil {
+				continue
+			}
+			kind = "VPN"
+		}
+		if strings.HasPrefix(l.name, "tailscale") {
+			kind = "Tailscale"
+		}
+		kinds[l.name] = kind
+	}
+	return kinds
 }
 
 // Bounded time and output keep optional discovery inexpensive on small routers.
@@ -151,11 +184,17 @@ func routeAddresses(body []byte, kinds map[string]string) []AutomaticIP {
 	}
 	return result
 }
-func wireGuardAddresses(body []byte, kinds map[string]string) []AutomaticIP {
+func wireGuardAddresses(body []byte, kinds map[string]string, protocol string) []AutomaticIP {
 	var result []AutomaticIP
 	for _, line := range strings.Split(string(body), "\n") {
 		f := strings.Fields(line)
-		if len(f) != 3 || kinds[f[0]] != "WireGuard" {
+		if len(f) != 3 {
+			continue
+		}
+		kind := kinds[f[0]]
+		// The awg utility can also enumerate its userspace implementation,
+		// which appears as a TUN device in the kernel inventory.
+		if kind != protocol && !(protocol == "AmneziaWG" && kind == "VPN") {
 			continue
 		}
 		host, _, err := net.SplitHostPort(f[2])
@@ -166,7 +205,7 @@ func wireGuardAddresses(body []byte, kinds map[string]string) []AutomaticIP {
 		if err != nil || a.IsUnspecified() || a.Zone() != "" {
 			continue
 		}
-		result = append(result, AutomaticIP{a.Unmap().String(), "WireGuard \u00b7 " + f[0], "endpoint"})
+		result = append(result, AutomaticIP{a.Unmap().String(), protocol + " \u00b7 " + f[0], "endpoint"})
 	}
 	return result
 }
@@ -210,6 +249,8 @@ func socketAddresses(root string) []AutomaticIP {
 			source = "ZeroTier"
 		case "wireguard-go", "boringtun":
 			source = "WireGuard"
+		case "amneziawg-go":
+			source = "AmneziaWG"
 		}
 		if source == "" {
 			continue

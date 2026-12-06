@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"net"
+	"net/netip"
 	"strings"
 
 	"github.com/xtls/xray-core/common/errors"
@@ -28,6 +29,7 @@ type FreedomConfig struct {
 	ProxyProtocol  uint32                    `json:"proxyProtocol"`
 	IPsBlocked     *StringList               `json:"ipsBlocked"`
 	FinalRules     []*FreedomFinalRuleConfig `json:"finalRules"`
+	InterfaceDNS   []string                  `json:"interfaceDns"`
 }
 
 type Fragment struct {
@@ -62,6 +64,20 @@ func (c *FreedomConfig) Build() (proto.Message, error) {
 	}
 
 	config := new(freedom.Config)
+	if len(c.InterfaceDNS) > 3 {
+		return nil, errors.New("too many interface DNS servers")
+	}
+	for _, server := range c.InterfaceDNS {
+		if server == freedom.XRouteInterfaceDNS && len(c.InterfaceDNS) == 1 {
+			config.InterfaceDns = []string{server}
+			break
+		}
+		ip, err := netip.ParseAddr(server)
+		if err != nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() {
+			return nil, errors.New("interface DNS must be a remote IP address")
+		}
+		config.InterfaceDns = append(config.InterfaceDns, ip.String())
+	}
 	targetStrategy := c.TargetStrategy
 	if targetStrategy == "" {
 		targetStrategy = c.DomainStrategy

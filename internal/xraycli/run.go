@@ -13,12 +13,18 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Ati054/xroute-openwrt/internal/dnsproxy"
+	"github.com/Ati054/xroute-openwrt/internal/resources"
+	"github.com/Ati054/xroute-openwrt/internal/settings"
 	"github.com/xtls/xray-core/common/cmdarg"
 	"github.com/xtls/xray-core/common/errors"
 	clog "github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/platform"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/main/commands/base"
+	"github.com/xtls/xray-core/proxy/freedom"
+	"github.com/xtls/xray-core/transport/internet"
+	"github.com/xtls/xray-core/transport/internet/xdrive"
 )
 
 var cmdRun = &base.Command{
@@ -78,6 +84,13 @@ func executeRun(cmd *base.Command, args []string) {
 	}
 
 	printVersion()
+	if path := os.Getenv(dnsproxy.SystemVPNDNSFile); path != "" {
+		freedom.SetXRouteInterfaceDNSResolver(dnsproxy.NewSystemVPNResolver(path).LookupIP)
+	}
+	if fileExists("/etc/openwrt_release") {
+		internet.SetTransportBootstrapResolver(dnsproxy.NewWANTransportResolver(settings.ReadExplicitWANResolver))
+		xdrive.SetClientMemoryBudget(resources.CurrentBudget().Core / 2)
+	}
 	server, err := startXray()
 	if err != nil {
 		fmt.Println("Failed to start:", err)

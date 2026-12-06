@@ -9,23 +9,36 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Ati054/xroute-openwrt/internal/settings"
 )
 
+type sourceRefreshRequest struct {
+	source    string
+	signature string
+	ticket    string
+}
+
+const ManualRefreshSources = "@manual"
+
+func matchesRefreshSource(source settings.Subscription, id string) bool {
+	return id == "*" || id == source.ID || id == ManualRefreshSources && source.Kind == "manual"
+}
+
+func ValidRefreshTicket(ticket string) bool {
+	_, err := hex.DecodeString(ticket)
+	return len(ticket) == 32 && err == nil && strings.ToLower(ticket) == ticket
+}
+
 func refreshSignature(sources []settings.Subscription, id string) (string, error) {
 	selected := sources
 	if id != "*" {
-		selected = nil
-		for _, source := range sources {
-			if source.ID == id {
-				selected = []settings.Subscription{source}
-				break
-			}
-		}
-		if len(selected) == 0 {
-			return "", errors.New("unknown subscription source")
+		var err error
+		selected, err = selectedSources(sources, id)
+		if err != nil {
+			return "", err
 		}
 	}
 	body, err := json.Marshal(selected)
@@ -46,7 +59,7 @@ func refreshAcceptance(sources []settings.Subscription, id, signature string) re
 
 // Wait for the daemon to accept the committed source settings. A request sent
 // while the previous instance is stopping must not disappear during startup.
-func RequestRefresh(ctx context.Context, paths Paths, sources []settings.Subscription, id string) error {
+func RequestRefresh(ctx context.Context, paths Paths, sources []settings.Subscription, id, ticket string) error {
 	signature, err := refreshSignature(sources, id)
 	if err != nil {
 		return err
@@ -55,7 +68,7 @@ func RequestRefresh(ctx context.Context, paths Paths, sources []settings.Subscri
 		if ctx.Err() != nil {
 			return errors.New("subscription service did not become ready")
 		}
-		result, err := sendRefresh(ctx, paths, id, signature)
+		result, err := sendRefresh(ctx, paths, sourceRefreshRequest{id, signature, ticket})
 		if err == nil && result.Status == "applied" {
 			return nil
 		}
@@ -72,7 +85,7 @@ func RequestRefresh(ctx context.Context, paths Paths, sources []settings.Subscri
 	}
 }
 
-func sendRefresh(ctx context.Context, paths Paths, id, signature string) (reloadResult, error) {
+func sendRefresh(ctx context.Context, paths Paths, request sourceRefreshRequest) (reloadResult, error) {
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(paths.RunRoot, "reload.sock"))
 	if err != nil {
 		return reloadResult{}, err
@@ -85,12 +98,7 @@ func sendRefresh(ctx context.Context, paths Paths, id, signature string) (reload
 	if err = conn.SetDeadline(deadline); err != nil {
 		return reloadResult{}, err
 	}
-	message := struct {
-		Operation string    `json:"operation"`
-		Source    string    `json:"source"`
-		Signature string    `json:"signature"`
-		Deadline  time.Time `json:"deadline"`
-	}{"refresh", id, signature, deadline}
+	message := controlMessage{Operation: "refresh", Source: request.source, Signature: request.signature, Ticket: request.ticket, Deadline: deadline}
 	if err = json.NewEncoder(conn).Encode(message); err != nil {
 		return reloadResult{}, err
 	}

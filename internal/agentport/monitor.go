@@ -18,19 +18,21 @@ type MonitorSnapshot struct {
 }
 
 type MonitorPolicy struct {
-	DeltaVersion     int           `json:"delta_version"`
-	HistoryTruncated bool          `json:"history_truncated,omitempty"`
-	HistoryBudgetKiB int           `json:"history_budget_kib,omitempty"`
-	HistoryUsageKiB  int           `json:"history_usage_kib,omitempty"`
-	ID               string        `json:"id"`
-	Mode             string        `json:"mode"`
-	Selected         string        `json:"selected"`
-	HealthyReserves  int           `json:"healthy_reserves"`
-	CandidateCount   int           `json:"candidate_count"`
-	CheckedAt        string        `json:"checked_at"`
-	UnderlayFailure  string        `json:"underlay_failure,omitempty"`
-	ProbeLimits      probeLimits   `json:"probe_limits"`
-	Nodes            []MonitorNode `json:"nodes"`
+	LatestObservationOnly bool          `json:"latest_observation_only,omitempty"`
+	DeltaVersion          int           `json:"delta_version"`
+	HistoryTruncated      bool          `json:"history_truncated,omitempty"`
+	HistoryBudgetKiB      int           `json:"history_budget_kib,omitempty"`
+	HistoryUsageKiB       int           `json:"history_usage_kib,omitempty"`
+	ID                    string        `json:"id"`
+	Mode                  string        `json:"mode"`
+	Selected              string        `json:"selected"`
+	HealthyReserves       int           `json:"healthy_reserves"`
+	StaleReserves         int           `json:"stale_reserves,omitempty"`
+	CandidateCount        int           `json:"candidate_count"`
+	CheckedAt             string        `json:"checked_at"`
+	UnderlayFailure       string        `json:"underlay_failure,omitempty"`
+	ProbeLimits           probeLimits   `json:"probe_limits"`
+	Nodes                 []MonitorNode `json:"nodes"`
 }
 
 type MonitorNode struct {
@@ -40,11 +42,13 @@ type MonitorNode struct {
 	Order             *int                    `json:"candidate_order,omitempty"`
 	Selected          bool                    `json:"selected"`
 	Available         bool                    `json:"available"`
+	ObservationStale  bool                    `json:"observation_stale,omitempty"`
 	LastProbeAt       float64                 `json:"last_probe_at,omitempty"`
 	FailureClass      string                  `json:"failure_class,omitempty"`
 	CurrentMedianMS   *int                    `json:"current_median_ms"`
 	LastGoodAt        float64                 `json:"last_good_at,omitempty"`
 	LatestDelayMS     *int                    `json:"latest_delay_ms"`
+	HistoricalDelayMS *int                    `json:"historical_delay_ms,omitempty"`
 	LatestQualityAt   float64                 `json:"latest_quality_at,omitempty"`
 	PeriodStats       map[string]MonitorStats `json:"period_stats"`
 }
@@ -56,15 +60,29 @@ type MonitorStats struct {
 	Loss         *float64 `json:"https_error_percent,omitempty"`
 }
 
+func WriteGraphMonitor(path string, snapshot MonitorSnapshot) error {
+	return writeRAMJSONAtomic(path, snapshot)
+}
+
 func runtimeSnapshot(state healthState, now time.Time) RuntimeSnapshot {
-	result := RuntimeSnapshot{UpdatedAt: now.UTC(), UpdatedUptimeSeconds: resources.BootSeconds(), Policies: make(map[string]RuntimePolicy, len(state))}
+	result := RuntimeSnapshot{UpdatedAt: now.UTC(), UpdatedUptimeSeconds: resources.BootSeconds(), DisplayLeaseSeconds: 20, Policies: make(map[string]RuntimePolicy, len(state))}
 	for id, item := range state {
 		if item == nil {
 			continue
 		}
-		result.Policies[id] = RuntimePolicy{Selected: item.Selected, RuntimeSelected: item.RuntimeSelected,
+		result.DisplayLeaseSeconds = max(result.DisplayLeaseSeconds, item.ProbeLimits.LivenessSeconds+5)
+		policy := RuntimePolicy{Selected: item.Selected, RuntimeSelected: item.RuntimeSelected,
 			RuntimeConfirmed: item.RuntimeConfirmed, WANFallbackActive: item.WANFallbackActive,
 			RuntimeError: item.RuntimeError, LastSwitchReason: item.LastSwitchReason, CheckedAt: item.CheckedAt}
+		if label, found := item.CandidateLabels[item.RuntimeSelected]; found && item.RuntimeConfirmed {
+			node := &healthcontract.RuntimeNode{Label: label, Available: item.AvailabilityOK[item.RuntimeSelected]}
+			if latest := latestQualityObservation(item, item.RuntimeSelected); latest.OK && latest.At > 0 {
+				node.LatestDelayMS = latest.DelayMS
+				node.LatestQualityAt = latest.At
+			}
+			policy.Node = node
+		}
+		result.Policies[id] = policy
 	}
 	return result
 }

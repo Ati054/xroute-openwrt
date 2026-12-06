@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -61,6 +62,27 @@ func TestAllCountriesAndServiceSetsShareCompactAssets(t *testing.T) {
 	}
 }
 
+func TestCompactedRulesetStatusReportsNetworkOnlyUpdates(t *testing.T) {
+	before := rulesets.Snapshot{
+		Packs: map[string]rulesets.Rules{
+			"telegram": {Reference: "ext:telegram.dat:telegram", Entries: 10},
+			"discord":  {Reference: "ext:discord.dat:discord", Entries: 8},
+		},
+		ServiceNetworkSources: map[string][]string{
+			"telegram": {"2001:b28:f23d::/48", "91.108.56.0/22"},
+			"discord":  {"138.128.136.0/21"},
+		},
+	}
+	after := before
+	after.ServiceNetworkSources = maps.Clone(before.ServiceNetworkSources)
+	after.ServiceNetworkSources["telegram"] = []string{"2001:b28:f23d::/48", "91.108.4.0/22"}
+	statuses := []rulesets.PackStatus{{ID: "telegram", State: "updated"}, {ID: "discord", State: "updated"}}
+	unchangedDomainStatuses(before, after, statuses)
+	if statuses[0].State != "updated" || statuses[1].State != "unchanged" {
+		t.Fatalf("wrong status after network-only update: %+v", statuses)
+	}
+}
+
 func TestNewCountryZonesJoinRetainedBankAssetsWithoutChangingStorage(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("XRAY_LOCATION_ASSET", root)
@@ -95,7 +117,7 @@ func TestNewCountryZonesJoinRetainedBankAssetsWithoutChangingStorage(t *testing.
 		}
 		got := compiled.Policies[0].Rules[i].ServiceDomains
 		bankRef := snapshot.Packs[country+"-banks"].Reference
-		if len(got) != 2 || !strings.Contains(strings.Join(got, " "), zoneRef) || !strings.Contains(strings.Join(got, " "), bankRef) {
+		if !slices.Contains(got, zoneRef) || !slices.Contains(got, bankRef) {
 			t.Fatalf("upgrade lost country zones or retained bank list: %s %v", country, got)
 		}
 		if _, exists := snapshot.Packs[card]; exists {

@@ -695,7 +695,9 @@ func (c *Conn) MaxPacketSize() int {
 	if c.h3 == nil {
 		return maxCapsulePacketSize
 	}
-	err := c.h3.SendDatagram(make([]byte, 1<<16))
+	// The QUIC transport's maximum UDP payload is smaller than 2048 bytes.
+	// An oversized request returns its current capacity without sending data.
+	err := c.h3.SendDatagram(make([]byte, 2048))
 	tooLarge, ok := goerrors.AsType[*quic.DatagramTooLargeError](err)
 	if !ok {
 		return 0

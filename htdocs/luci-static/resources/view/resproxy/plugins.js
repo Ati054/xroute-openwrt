@@ -1,7 +1,6 @@
 'use strict';
 'require baseclass';
 'require fs';
-'require poll';
 'require view.resproxy.safe_dom as safeDOM';
 
 var E = safeDOM.create;
@@ -13,8 +12,8 @@ function read() {
  });
 }
 return baseclass.extend({
- render: function() {
-  var source = E('small'), feedback = E('span', { role: 'status' });
+ render: function(page) {
+  var feedback = E('span', { role: 'status' });
   var rows = ['v2ray-plugin', 'obfs-local'].map(function(name) {
    var status = E('span'), button = E('button', { type: 'button', class: 'cbi-button cbi-button-action', disabled: '' }, _('Install'));
    button.addEventListener('click', function() {
@@ -29,12 +28,11 @@ return baseclass.extend({
    ]) };
   });
   var panel = E('details', { class: 'sbg-plugin-settings' }, [E('summary', {}, _('Shadowsocks plugins')),
-   E('div', { class: 'sbg-plugin-content' }, [source].concat(rows.map(function(row) { return row.node; }), [feedback]))]);
+   E('div', { class: 'sbg-plugin-content' }, rows.map(function(row) { return row.node; }).concat(feedback))]);
   var phases = { queued: _('Waiting…'), downloading: _('Downloading…'), installing: _('Installing…') };
   function update() {
    if (!document.contains(panel)) return Promise.resolve();
    return read().then(function(result) {
-    source.textContent = result.source + ' · TCP';
     var state = result.state || {}, busy = !!phases[state.phase];
     rows.forEach(function(row) {
      var installed = !!(result.installed || {})[row.name];
@@ -47,8 +45,7 @@ return baseclass.extend({
     else feedback.textContent = '';
    }).catch(function() { feedback.textContent = _('Plugin status unavailable.'); });
   }
-  // Wait for mounting: only this optional panel has a loading/error state.
-  window.setTimeout(update, 0); poll.add(function() { return panel.open ? update() : Promise.resolve(); }, 3);
+  page.watch(function() { return panel.open ? update() : Promise.resolve(); }, 3);
   panel.addEventListener('toggle', function() { if (panel.open) update(); });
   return panel;
  }

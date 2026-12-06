@@ -18,7 +18,78 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/Ati054/xroute-openwrt/internal/dnsroute"
 )
+
+func TestFailedProxyDNSExchangeRecordsRouteAtCompletion(t *testing.T) {
+	for _, transition := range []string{"unchanged", "planned-switch", "core-replacement"} {
+		t.Run(transition, func(t *testing.T) {
+			started, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			defer once.Do(func() { close(release) })
+			s, _ := managedFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				close(started)
+				select {
+				case <-release:
+					http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+				case <-r.Context().Done():
+				}
+			})
+			s.config.StatusPath = filepath.Join(t.TempDir(), "dns-status.json")
+			const selector = "resproxy-main"
+			routes := s.config.Routes
+			core := dnsroute.Core{PID: 42, StartTicks: "10", Incarnation: "PRIVATE-OLD-CORE"}
+			routes.SetCore(core)
+			publish := routes.Publisher(core)
+			publish(selector, "PRIVATE-OLD-TAG")
+			done := make(chan []byte, 1)
+			go func() { done <- s.resolve(t.Context(), dnsQuery("private.example"), netip.MustParseAddr("192.0.2.8")) }()
+			select {
+			case <-started:
+			case <-time.After(3 * time.Second):
+				t.Fatal("upstream exchange did not start")
+			}
+			switch transition {
+			case "planned-switch":
+				publish(selector, "PRIVATE-NEW-TAG")
+			case "core-replacement":
+				core.Incarnation = "PRIVATE-NEW-CORE"
+				routes.SetCore(core)
+				routes.Publisher(core)(selector, "PRIVATE-NEW-TAG")
+			}
+			once.Do(func() { close(release) })
+			select {
+			case reply := <-done:
+				if len(reply) < 12 || reply[3]&15 != 2 {
+					t.Fatal("failed upstream response did not return SERVFAIL")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("failed upstream exchange did not finish")
+			}
+			if err := s.writeUpstreamErrors(); err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(s.upstreamErrorsPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report map[string]struct{ Last upstreamFailureSample }
+			if err := json.Unmarshal(body, &report); err != nil {
+				t.Fatal(err)
+			}
+			last := report["proxy"].Last
+			route := last.Route
+			if last.Status != 503 || route.StartedEpoch == 0 || route.ObservedEpoch < route.StartedEpoch ||
+				(route.ObservedEpoch != route.StartedEpoch) != (transition != "unchanged") ||
+				route.CoreChanged != (transition == "core-replacement") || route.ExactPath ||
+				bytes.Contains(body, []byte("PRIVATE")) || bytes.Contains(body, []byte("private.example")) {
+				t.Fatalf("incorrect route diagnostics: %s", body)
+			}
+		})
+	}
+}
 
 func TestDoHBadRequestDiagnosticsDistinguishQuestionlessQueries(t *testing.T) {
 	var calls atomic.Int32

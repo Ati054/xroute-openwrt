@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Ati054/xroute-openwrt/internal/dnsroute"
 	"github.com/Ati054/xroute-openwrt/internal/resources"
 )
 
@@ -19,9 +20,27 @@ const dnsLookupTimeout = 5 * time.Second
 var errDNSAdmission = errors.New("DNS request memory budget exhausted")
 var errDNSQueued = errors.New("DNS request canceled before upstream exchange")
 
+type canceledDNSRecipient struct{ cause error }
+
+func (e canceledDNSRecipient) Error() string { return "DNS recipient canceled" }
+func (e canceledDNSRecipient) Unwrap() error { return e.cause }
+
 type dnsRecipient struct {
-	id   [2]byte
-	done func([]byte, error)
+	id    [2]byte
+	done  func([]byte, error)
+	ctx   context.Context
+	job   *dnsJob
+	group *dnsCancelGroup
+	index int
+}
+
+// UDP listeners share one cancellation context. Register one callback per
+// Done channel, not one goroutine/callback for every copy in a cold burst.
+type dnsCancelGroup struct {
+	key        <-chan struct{}
+	ctx        context.Context
+	stop       func() bool
+	recipients map[*dnsRecipient]bool
 }
 
 type dnsJob struct {
@@ -29,11 +48,13 @@ type dnsJob struct {
 	ctx        context.Context
 	query      []byte
 	work       func(context.Context) ([]byte, error)
-	recipients []dnsRecipient
+	recipients []*dnsRecipient
 	pending    int64
 	active     bool
 	stop       func() bool
 	cancel     context.CancelFunc
+	stopCore   func()
+	completed  bool
 }
 
 type dnsPath struct {
@@ -47,6 +68,7 @@ type dnsRequests struct {
 	mu                         sync.Mutex
 	owner                      *server
 	jobs                       map[string]*dnsJob
+	groups                     map[<-chan struct{}]*dnsCancelGroup
 	paths                      map[string]*dnsPath
 	order                      []string
 	next                       int
@@ -66,7 +88,7 @@ func (s *server) requests() *dnsRequests {
 		if budget == 0 {
 			budget = dnsWorkBudget(resources.CurrentBudget().Total)
 		}
-		r := &dnsRequests{owner: s, jobs: make(map[string]*dnsJob), paths: make(map[string]*dnsPath), budget: budget, pendingLimit: budget / 2}
+		r := &dnsRequests{owner: s, jobs: make(map[string]*dnsJob), groups: make(map[<-chan struct{}]*dnsCancelGroup), paths: make(map[string]*dnsPath), budget: budget, pendingLimit: budget / 2}
 		for _, path := range []string{"local", "wan", "proxy:" + s.config.DefaultPolicy} {
 			r.path(path)
 		}
@@ -161,6 +183,10 @@ func (r *dnsRequests) borrowTransport(ctx context.Context, path string) (func(),
 }
 
 func (r *dnsRequests) submit(ctx context.Context, path, key string, query []byte, work func(context.Context) ([]byte, error), done func([]byte, error)) error {
+	return r.submitPinned(ctx, path, key, query, work, done, nil)
+}
+
+func (r *dnsRequests) submitPinned(ctx context.Context, path, key string, query []byte, work func(context.Context) ([]byte, error), done func([]byte, error), pin *dnsroute.PinnedPath) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed || ctx.Err() != nil {
@@ -177,15 +203,31 @@ func (r *dnsRequests) submit(ctx context.Context, path, key string, query []byte
 		return errDNSAdmission
 	}
 	if job == nil {
-		lookupCtx, cancel := context.WithTimeout(ctx, dnsLookupTimeout)
+		// A shared lookup belongs to all its recipients. A short deadline or
+		// disconnect of the first client must not cancel everybody else.
+		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dnsLookupTimeout)
 		job = &dnsJob{key: key, path: path, ctx: lookupCtx, query: query, work: work, cancel: cancel}
+		if pin != nil {
+			job.ctx, job.stopCore = withPinnedPath(lookupCtx, pin)
+		}
 		r.jobs[key] = job
 		p.queue = append(p.queue, job)
 		r.queued++
 		r.owner.workers.Add(1) // Includes queued leaders until completion/cancellation.
-		job.stop = context.AfterFunc(lookupCtx, func() { r.cancelQueued(job) })
+		job.stop = context.AfterFunc(job.ctx, func() { r.cancelQueued(job) })
 	}
-	job.recipients = append(job.recipients, dnsRecipient{id: [2]byte{query[0], query[1]}, done: done})
+	recipient := &dnsRecipient{id: [2]byte{query[0], query[1]}, done: done, ctx: ctx, job: job, index: len(job.recipients)}
+	job.recipients = append(job.recipients, recipient)
+	if key := ctx.Done(); key != nil {
+		group := r.groups[key]
+		if group == nil {
+			group = &dnsCancelGroup{key: key, ctx: ctx, recipients: map[*dnsRecipient]bool{}}
+			r.groups[key] = group
+			group.stop = context.AfterFunc(ctx, func() { r.cancelRecipients(group) })
+		}
+		recipient.group = group
+		group.recipients[recipient] = true
+	}
 	job.pending += charge
 	r.pending += charge
 	r.used += charge
@@ -194,6 +236,117 @@ func (r *dnsRequests) submit(ctx context.Context, path, key string, query []byte
 	r.recipients++
 	r.dispatch()
 	return nil
+}
+
+// Called under mu. Remove the cancellation registration without invoking a
+// response callback or retaining a tombstone in a long-lived shared job.
+func (r *dnsRequests) unlinkRecipient(recipient *dnsRecipient) {
+	if group := recipient.group; group != nil {
+		delete(group.recipients, recipient)
+		if len(group.recipients) == 0 {
+			if r.groups[group.key] == group {
+				delete(r.groups, group.key)
+			}
+			group.stop()
+		}
+		recipient.group = nil
+	}
+}
+
+func (r *dnsRequests) cancelRecipients(group *dnsCancelGroup) {
+	r.mu.Lock()
+	if r.groups[group.key] != group {
+		r.mu.Unlock()
+		return
+	}
+	delete(r.groups, group.key)
+	type canceledRecipient struct {
+		recipient *dnsRecipient
+		err       error
+	}
+	var canceled []canceledRecipient
+	var queued []*dnsJob
+	doomed := map[*dnsJob]bool{}
+	doomedPaths := map[string]bool{}
+	var cancelJobs []context.CancelFunc
+	charges := map[string]int64{}
+	for recipient := range group.recipients {
+		job := recipient.job
+		if job.completed {
+			continue
+		}
+		r.unlinkRecipient(recipient)
+		last := len(job.recipients) - 1
+		job.recipients[recipient.index] = job.recipients[last]
+		job.recipients[recipient.index].index = recipient.index
+		job.recipients[last] = nil
+		job.recipients = job.recipients[:last]
+		// Transfer the charge out of the job, but retain it globally until
+		// the detached response callback has finished.
+		job.pending -= dnsRecipientMemory
+		charges[job.path] += dnsRecipientMemory
+		var recipientErr error = canceledDNSRecipient{group.ctx.Err()}
+		canceled = append(canceled, canceledRecipient{recipient, recipientErr})
+		if len(job.recipients) == 0 && r.jobs[job.key] == job {
+			if !job.active {
+				delete(r.jobs, job.key)
+				job.completed = true
+				r.queued--
+				doomed[job] = true
+				doomedPaths[job.path] = true
+				queued = append(queued, job)
+			} else {
+				delete(r.jobs, job.key)
+			}
+			cancelJobs = append(cancelJobs, job.cancel)
+		}
+	}
+	// A common UDP/service cancellation may own thousands of queued leaders.
+	// Filter each path once rather than shift its slice for every removed job.
+	for name := range doomedPaths {
+		p := r.paths[name]
+		original := p.queue
+		kept := original[:0]
+		for _, job := range original {
+			if !doomed[job] {
+				kept = append(kept, job)
+			}
+		}
+		clear(original[len(kept):])
+		p.queue = kept
+	}
+	if len(canceled) > 0 {
+		r.owner.workers.Add(1)
+	}
+	r.mu.Unlock()
+	for _, cancel := range cancelJobs {
+		cancel()
+	}
+	for _, canceled := range canceled {
+		recipient := canceled.recipient
+		body := servfail(recipient.job.query)
+		if len(body) >= 2 {
+			copy(body[:2], recipient.id[:])
+		}
+		recipient.done(body, canceled.err)
+	}
+	if len(canceled) > 0 {
+		r.mu.Lock()
+		for path, charge := range charges {
+			p := r.paths[path]
+			p.pending -= charge
+			p.used -= charge
+			r.pending -= charge
+			r.used -= charge
+		}
+		r.recipients -= int64(len(canceled))
+		r.dispatch()
+		r.mu.Unlock()
+		defer r.owner.workers.Done()
+	}
+	for _, job := range queued {
+		r.deliver(job, nil, errDNSQueued)
+	}
 }
 
 // Called under mu. Jobs own their goroutine only while actually executing;
@@ -228,6 +381,18 @@ func (r *dnsRequests) dispatch() {
 				if err == nil {
 					borrow := dnsTransportBorrow(func() (func(), bool) { return r.borrowTransport(job.ctx, job.path) })
 					body, err = job.work(context.WithValue(job.ctx, dnsTransportBudgetKey{}, borrow))
+				} else {
+					// Cancellation can win just after dispatch reserves a slot but
+					// before its worker starts. No exchange occurred in that case.
+					if errors.Is(err, context.DeadlineExceeded) {
+						r.mu.Lock()
+						r.queueTimeouts++
+						r.mu.Unlock()
+					}
+					err = errDNSQueued
+				}
+				if err == nil && job.ctx.Err() != nil {
+					body, err = nil, job.ctx.Err()
 				}
 				r.complete(job, body, err)
 			}()
@@ -280,6 +445,7 @@ func (r *dnsRequests) retireQueuedPath(path string) func() {
 
 func (r *dnsRequests) removeQueued(job *dnsJob) {
 	delete(r.jobs, job.key)
+	job.completed = true
 	p := r.paths[job.path]
 	for i, entry := range p.queue {
 		if entry == job {
@@ -294,27 +460,49 @@ func (r *dnsRequests) removeQueued(job *dnsJob) {
 
 func (r *dnsRequests) complete(job *dnsJob, body []byte, err error) {
 	r.mu.Lock()
-	delete(r.jobs, job.key)
+	if r.jobs[job.key] == job {
+		delete(r.jobs, job.key)
+	}
+	job.completed = true
 	r.mu.Unlock()
 	r.deliver(job, body, err)
 }
 
 func (r *dnsRequests) deliver(job *dnsJob, body []byte, err error) {
+	r.mu.Lock()
+	job.completed = true
+	recipients := job.recipients
+	job.recipients = nil
+	for _, recipient := range recipients {
+		r.unlinkRecipient(recipient)
+	}
+	r.mu.Unlock()
 	if job.stop != nil {
 		job.stop()
 	}
 	job.cancel()
+	if job.stopCore != nil {
+		job.stopCore()
+	}
 	if err != nil {
 		body = servfail(job.query)
 	}
 	// Keep the memory charge while sending responses. Each callback receives
 	// its own bytes; transaction IDs and TCP buffers can never alias.
-	for _, recipient := range job.recipients {
+	for _, recipient := range recipients {
 		response := append([]byte(nil), body...)
 		if len(response) >= 2 {
 			copy(response[:2], recipient.id[:])
 		}
-		recipient.done(response, err)
+		if cause := recipient.ctx.Err(); cause != nil {
+			response = servfail(job.query)
+			if len(response) >= 2 {
+				copy(response[:2], recipient.id[:])
+			}
+			recipient.done(response, canceledDNSRecipient{cause})
+		} else {
+			recipient.done(response, err)
+		}
 	}
 	r.mu.Lock()
 	p := r.paths[job.path]
@@ -329,7 +517,7 @@ func (r *dnsRequests) deliver(job *dnsJob, body []byte, err error) {
 	}
 	r.used -= charge
 	p.used -= charge
-	r.recipients -= int64(len(job.recipients))
+	r.recipients -= int64(len(recipients))
 	r.dispatch()
 	r.mu.Unlock()
 	r.owner.workers.Done()
@@ -339,13 +527,19 @@ func (r *dnsRequests) close() {
 	r.mu.Lock()
 	r.closed = true
 	var queued []*dnsJob
+	var active []*dnsJob
 	for _, job := range r.jobs {
 		if !job.active {
 			r.removeQueued(job)
 			queued = append(queued, job)
+		} else {
+			active = append(active, job)
 		}
 	}
 	r.mu.Unlock()
+	for _, job := range active {
+		job.cancel()
+	}
 	for _, job := range queued {
 		r.deliver(job, nil, errDNSQueued)
 	}

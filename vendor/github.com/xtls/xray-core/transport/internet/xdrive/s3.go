@@ -103,7 +103,7 @@ func validS3Name(name string) bool {
 	return true
 }
 
-func newS3Storage(streamSettings *internet.MemoryStreamConfig, c *Config) (*s3Storage, error) {
+func newS3Storage(lifetime context.Context, streamSettings *internet.MemoryStreamConfig, c *Config) (*s3Storage, error) {
 	if err := ValidateS3Config(c); err != nil {
 		return nil, err
 	}
@@ -142,7 +142,7 @@ func newS3Storage(streamSettings *internet.MemoryStreamConfig, c *Config) (*s3St
 	}
 	s := &s3Storage{
 		s3Shared: &s3Shared{
-			conns:     newConnPool(c.Xmux, newClient),
+			conns:     newConnPool(lifetime, c.Xmux, newClient),
 			base:      *base,
 			prefix:    strings.TrimSuffix(c.RemoteFolder, "/") + "/",
 			region:    s3Region(c.S3.Region),
@@ -150,7 +150,7 @@ func newS3Storage(streamSettings *internet.MemoryStreamConfig, c *Config) (*s3St
 			secretKey: c.Secrets[1],
 			backoff:   200 * time.Millisecond,
 		},
-		client:   newClient(context.Background()),
+		client:   newClient(lifetime),
 		inflight: make(chan struct{}, driveMaxInflight),
 	}
 	if len(c.Secrets) == 3 {
@@ -328,6 +328,9 @@ func (s *s3Storage) attempt(ctx context.Context, method, key string, query url.V
 	limit := int64(maxSegmentBytes)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		limit = 64 << 10
+	}
+	if method == http.MethodGet && key != "" && resp.StatusCode == http.StatusOK {
+		limit = responseLimit(ctx, limit)
 	}
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {

@@ -1,2 +1,4 @@
 #!/bin/sh
+inventory=/var/run/resproxy/location-inventory-v2.json
+[ ! -s "$inventory" ] || exec cat "$inventory"
 exec /usr/bin/resproxyd locations

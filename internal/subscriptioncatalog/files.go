@@ -136,10 +136,6 @@ func openRegularFlags(root *os.Root, name string, flags int) (*os.File, error) {
 	return file, nil
 }
 
-func digestFile(file *os.File) (FileDigest, error) {
-	return digestFileContext(context.Background(), file)
-}
-
 type contextReader struct {
 	ctx    context.Context
 	reader io.Reader

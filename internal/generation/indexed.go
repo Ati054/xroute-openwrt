@@ -25,7 +25,7 @@ type NodeBuilder struct {
 }
 
 func NewNodeBuilder(root string, encode DefinitionEncoder) (*NodeBuilder, error) {
-	b, err := subscriptioncatalog.NewBuilder(root, subscriptioncatalog.Limits{MaxCanonicalBytes: maxGenerationBytes, MaxRecordBytes: 1 << 20, MaxDiskBytes: 128 << 20, MinFreeBytes: 2 << 20})
+	b, err := subscriptioncatalog.NewBuilder(root, subscriptioncatalog.Limits{MaxCanonicalBytes: maxGenerationBytes, MaxRecordBytes: 1 << 20, MaxDiskBytes: 128 << 20, MinFreeBytes: subscriptioncatalog.OpenWrtReserve})
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +41,7 @@ func (b *NodeBuilder) Append(ctx context.Context, id string, node catalog.Node) 
 	if b.encode != nil {
 		definition, err = b.encode(full)
 	} else if node.Record != nil {
-		definition, _ = catalog.StoredDefinition(ctx, node.Record)
+		definition, err = catalog.StoredDefinition(ctx, node.Record)
 	}
 	if err != nil {
 		return err

@@ -36,31 +36,17 @@ func chooseAfterProbe(ctx context.Context, next, previous []catalog.Node, config
 		return "", nil
 	}
 	selector := "resproxy-" + config.Base.DefaultPolicy
-	currentTag, err := manager.Current(ctx, selector)
-	if err != nil {
-		return "", errors.New("live selector state cannot be verified")
-	}
-	oldByID := make(map[string]catalog.Node, len(previous))
-	active := activeNode(filepath.Join(paths.RunRoot, "health-state", "selector-health.json"), selector)
-	for _, node := range previous {
-		oldByID[node.ID] = node
-		definition, err := xray.RenderOutbound(node)
-		if err == nil && xray.DynamicTag(selector, node.ID, definition) == currentTag {
-			active = node.ID
-		}
-	}
 	nextByID := make(map[string]catalog.Node, len(next))
 	for _, node := range next {
 		nextByID[node.ID] = node
 	}
-	if node, ok := nextByID[active]; ok && containsID(candidates, active) {
-		oldDefinition, oldErr := xray.RenderOutbound(oldByID[active])
-		newDefinition, newErr := xray.RenderOutbound(node)
-		if oldErr == nil && newErr == nil && bytes.Equal(oldDefinition, newDefinition) &&
-			xray.DynamicTag(selector, active, newDefinition) == currentTag {
-			*cursor = 0
-			return active, nil
-		}
+	active, keepActive, err := activeRefreshNode(ctx, manager, selector, paths, previous, nextByID)
+	if err != nil {
+		return "", err
+	}
+	if keepActive && containsID(candidates, active) {
+		*cursor = 0
+		return active, nil
 	}
 	start := *cursor % len(candidates)
 	ordered := append(append([]string(nil), candidates[start:]...), candidates[:start]...)
@@ -79,6 +65,58 @@ func chooseAfterProbe(ctx context.Context, next, previous []catalog.Node, config
 	}
 	*cursor = (start + limit) % len(candidates)
 	return "", errors.New("no reachable node in the current refresh probe batch; existing route retained")
+}
+
+func activeRefreshNode(ctx context.Context, manager *xray.Manager, selector string, paths Paths, previous []catalog.Node, next map[string]catalog.Node) (string, bool, error) {
+	unverified := errors.New("live selector state cannot be verified")
+	if manager.CoreScope != nil {
+		scope, err := manager.CoreScope()
+		if err != nil {
+			return "", false, errors.Join(unverified, err)
+		}
+		selection, err := scope.ConfirmedSelection(ctx, selector)
+		if err != nil {
+			return "", false, errors.Join(unverified, err)
+		}
+		if selection.Tag == "block" || selection.Tag == "direct-wan" {
+			return "", false, nil
+		}
+		if selection.Node == "" || selection.Fingerprint == "" {
+			return "", false, unverified
+		}
+		node, ok := next[selection.Node]
+		if !ok {
+			return selection.Node, false, nil
+		}
+		definition, err := xray.RenderOutbound(node)
+		if err != nil {
+			return selection.Node, false, nil
+		}
+		fingerprint, err := xray.PathFingerprint(definition)
+		return selection.Node, err == nil && fingerprint == selection.Fingerprint, nil
+	}
+	currentTag, err := manager.Current(ctx, selector)
+	if err != nil {
+		return "", false, unverified
+	}
+	oldByID := make(map[string]catalog.Node, len(previous))
+	active := activeNode(filepath.Join(paths.RunRoot, "health-state", "selector-health.json"), selector)
+	for _, node := range previous {
+		oldByID[node.ID] = node
+		definition, err := xray.RenderOutbound(node)
+		if err == nil && xray.DynamicTag(selector, node.ID, definition) == currentTag {
+			active = node.ID
+		}
+	}
+	node, ok := next[active]
+	if !ok {
+		return active, false, nil
+	}
+	oldDefinition, oldErr := xray.RenderOutbound(oldByID[active])
+	newDefinition, newErr := xray.RenderOutbound(node)
+	unchanged := oldErr == nil && newErr == nil && bytes.Equal(oldDefinition, newDefinition) &&
+		xray.DynamicTag(selector, active, newDefinition) == currentTag
+	return active, unchanged, nil
 }
 
 func containsID(values []string, wanted string) bool {
@@ -110,8 +148,14 @@ func probeCandidate(ctx context.Context, manager *xray.Manager, port int, node c
 		return false
 	}
 	if result.Changed && strings.HasPrefix(result.PreviousTag, xray.RefreshProbeTag+"-") {
-		_ = manager.Retire(ctx, xray.RefreshProbeTag, result.PreviousTag)
+		if result.Retirement != nil {
+			_ = result.Retirement.Retire(ctx)
+		} else {
+			_ = manager.Retire(ctx, xray.RefreshProbeTag, result.PreviousTag)
+		}
 	}
+	client := subscription.NewHTTPClient(port)
+	defer client.CloseIdleConnections()
 	for _, target := range []struct {
 		URL    string
 		Status int
@@ -122,7 +166,6 @@ func probeCandidate(ctx context.Context, manager *xray.Manager, port int, node c
 		attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
 		request, err := http.NewRequestWithContext(attempt, http.MethodGet, target.URL, nil)
 		if err == nil {
-			client := subscription.NewHTTPClient(port)
 			response, requestErr := client.Do(request)
 			if requestErr == nil {
 				response.Body.Close()
@@ -131,7 +174,6 @@ func probeCandidate(ctx context.Context, manager *xray.Manager, port int, node c
 					return true
 				}
 			}
-			client.CloseIdleConnections()
 		}
 		cancel()
 	}
@@ -149,6 +191,9 @@ func defaultCandidates(nodes []catalog.Node, config settings.Config) ([]string, 
 	}
 	if configured == nil {
 		return nil, errors.New("default route list is not defined")
+	}
+	if configured.ConnectionTarget != "" {
+		return nil, nil
 	}
 	candidates, _, err := selection.Candidates(nodes, configured.SelectionOrder, configured.NodeFilter)
 	return candidates, err

@@ -1,5 +1,14 @@
 package net
 
+// UDPPayloadCeiling excludes the UDP and IP headers from a link MTU. An
+// unresolved destination may be IPv6, so only a literal IPv4 can use 28 bytes.
+func UDPPayloadCeiling(mtu int, addr Address) int {
+	if addr != nil && addr.Family().IsIPv4() {
+		return max(0, mtu-28)
+	}
+	return max(0, mtu-48)
+}
+
 // PacketConnWrapper wraps a PacketConn into a Conn with a fixed destination address.
 type PacketConnWrapper struct {
 	PacketConn

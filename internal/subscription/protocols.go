@@ -86,13 +86,17 @@ func parseSubscriptionVMessLink(link string, index int) (map[string]any, error) 
 		if err != nil {
 			return nil, invalidProtocol("VMess")
 		}
-		node, err := sharedStreamNode("VMess", u.Host, q, u.Fragment, index)
-		if err != nil {
-			return nil, err
-		}
 		security := firstNonEmpty(q.Get("encryption"), "auto")
 		if !validVMessSecurity(security) || (q.Get("alterId") != "" && q.Get("alterId") != "0") {
 			return nil, invalidProtocol("VMess")
+		}
+		// VMess encryption selects its payload cipher. The VLESS transport
+		// parser interprets the same parameter as a different feature.
+		q.Del("encryption")
+		q.Del("alterId")
+		node, err := sharedStreamNode("VMess", u.Host, q, u.Fragment, index)
+		if err != nil {
+			return nil, err
 		}
 		node["_uuid"], node["security"] = uuid, security
 		setSubscriptionNodeID(node, index)

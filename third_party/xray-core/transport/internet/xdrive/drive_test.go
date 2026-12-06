@@ -383,7 +383,7 @@ func driveSettings() *internet.MemoryStreamConfig {
 func newDriveBackend(t *testing.T) *driveStorage {
 	t.Helper()
 
-	storage, err := newDriveStorage(driveSettings(), driveSettings().ProtocolSettings.(*Config))
+	storage, err := newDriveStorage(context.Background(), driveSettings(), driveSettings().ProtocolSettings.(*Config))
 	if err != nil {
 		t.Fatalf("newDriveStorage: %v", err)
 	}
@@ -391,13 +391,13 @@ func newDriveBackend(t *testing.T) *driveStorage {
 }
 
 func TestDriveSecrets(t *testing.T) {
-	if _, err := newDriveStorage(nil, &Config{RemoteFolder: "f", Secrets: []string{"a", "b"}}); err == nil {
+	if _, err := newDriveStorage(context.Background(), nil, &Config{RemoteFolder: "f", Secrets: []string{"a", "b"}}); err == nil {
 		t.Fatal("accepted two secrets")
 	}
-	if _, err := newDriveStorage(nil, &Config{Secrets: []string{"a", "b", "c"}}); err == nil {
+	if _, err := newDriveStorage(context.Background(), nil, &Config{Secrets: []string{"a", "b", "c"}}); err == nil {
 		t.Fatal("accepted an empty remoteFolder")
 	}
-	if _, err := newDriveStorage(nil, &Config{RemoteFolder: "f", Secrets: []string{"a", "", "c"}}); err == nil {
+	if _, err := newDriveStorage(context.Background(), nil, &Config{RemoteFolder: "f", Secrets: []string{"a", "", "c"}}); err == nil {
 		t.Fatal("accepted an empty secret")
 	}
 }
@@ -739,7 +739,7 @@ func TestDriveFronting(t *testing.T) {
 		Network: net.Network_TCP,
 	}
 
-	storage, err := newDriveStorage(settings, settings.ProtocolSettings.(*Config))
+	storage, err := newDriveStorage(context.Background(), settings, settings.ProtocolSettings.(*Config))
 	if err != nil {
 		t.Fatalf("newDriveStorage: %v", err)
 	}
@@ -1113,7 +1113,7 @@ func TestDialDefaultRingDepth(t *testing.T) {
 	if len(writer.table.Slots) != 64 {
 		t.Fatalf("Dial with unset concurrency built %d slots, want 64", len(writer.table.Slots))
 	}
-	box := spareBoxFor(config)
+	box := spareBoxFor(settings)
 	box.stop.Store(true)
 	for box.busy.Load() {
 		time.Sleep(10 * time.Millisecond)

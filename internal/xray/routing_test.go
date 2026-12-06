@@ -9,6 +9,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	command "github.com/xtls/xray-core/app/proxyman/command"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type routingFake struct {
@@ -16,6 +20,168 @@ type routingFake struct {
 	base      map[string]string
 	applied   [][]byte
 	failNext  bool
+}
+
+type routingReadCounter struct {
+	OwnedPathAPI
+	reads, batches int
+	modify         func(command.PathControlResponse) command.PathControlResponse
+}
+
+func (a *routingReadCounter) OwnedControl(ctx context.Context, request command.PathControlRequest) (command.PathControlResponse, error) {
+	result, err := a.OwnedPathAPI.OwnedControl(ctx, request)
+	switch request.Action {
+	case "current":
+		a.reads++
+	case "current-many":
+		a.batches++
+		if err == nil && a.modify != nil {
+			result = a.modify(result)
+		}
+	}
+	return result, err
+}
+
+func TestRoutingPublicationBatchesLiveSelectorReadback(t *testing.T) {
+	previous := DefaultBaseConfig()
+	previous.ProbeBudget = 16
+	for i := 1; i <= 6; i++ {
+		previous.Policies = append(previous.Policies, BasePolicy{
+			ID: fmt.Sprintf("device-%d", i), SourceCIDRs: []string{fmt.Sprintf("192.0.2.%d/32", i)}, DeviceRules: true,
+		})
+	}
+	releasePorts := ownedTestLayout(t, &previous)
+	body, err := RenderBase(previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releasePorts()
+	server := fmt.Sprintf("127.0.0.1:%d", previous.APIPort)
+	engine, err := StartEmbedded(body, server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	api := &routingReadCounter{OwnedPathAPI: engine.APIClient}
+	owned, err := NewOwnedRuntime(t.Context(), api, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags := balancerTags(previous)
+	if len(tags) <= command.MaxPathSelectorBatch || len(tags)%command.MaxPathSelectorBatch == 1 {
+		t.Fatalf("fixture needs multiple full or partial batches, got %d selectors", len(tags))
+	}
+	for _, tag := range tags {
+		target := "block"
+		if tag == "resproxy-main" {
+			target = "direct-wan"
+		}
+		if err := owned.SelectFrom(t.Context(), tag, "", target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scope, err := NewCoreScope(owned, t.Context(), engine.Command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := previous
+	next.Policies = previous.Policies[:len(previous.Policies)-1]
+	next, stable := next.RetainPolicySlots(previous)
+	if !stable {
+		t.Fatal("fixture changed a surviving listener")
+	}
+	manager := NewManager("xray", server, t.TempDir())
+	manager.CoreScope = func() (*CoreScope, error) { return scope, nil }
+	if err := manager.PublishRoutingRemoval(t.Context(), previous, next, true); err != nil {
+		t.Fatal(err)
+	}
+	want := 2 * ((len(tags) + command.MaxPathSelectorBatch - 1) / command.MaxPathSelectorBatch)
+	if api.reads != 0 || api.batches != want {
+		t.Fatalf("readbacks for %d selectors: %d singles, %d batches, want %d batches", len(tags), api.reads, api.batches, want)
+	}
+	t.Logf("route removal confirmed all %d selector slots using %d RPCs across both sweeps; previous implementation used %d", len(tags), api.batches, 2*len(tags))
+	if selected, err := owned.Current(t.Context(), "resproxy-main"); err != nil || selected != "direct-wan" {
+		t.Fatal("publication changed the live main override", selected, err)
+	}
+}
+
+func TestRoutingSelectorBatchRejectsMalformedReadback(t *testing.T) {
+	engine, owned := ownedSelectorFixture(t)
+	api := &routingReadCounter{OwnedPathAPI: engine.APIClient}
+	owned.api = api
+	tags := []string{"resproxy-main", RefreshProbeTag}
+	for _, tc := range []struct {
+		name   string
+		modify func(command.PathControlResponse) command.PathControlResponse
+	}{
+		{"missing", func(r command.PathControlResponse) command.PathControlResponse {
+			r.Selections = r.Selections[:1]
+			return r
+		}},
+		{"extra", func(r command.PathControlResponse) command.PathControlResponse {
+			r.Selections = append(r.Selections, r.Selections[0])
+			return r
+		}},
+		{"duplicate", func(r command.PathControlResponse) command.PathControlResponse {
+			r.Selections[0] = r.Selections[1]
+			return r
+		}},
+		{"uninstalled", func(r command.PathControlResponse) command.PathControlResponse {
+			r.Selections[0].Tag, r.Selections[0].Installed = "missing-handler", false
+			return r
+		}},
+		{"unversioned", func(r command.PathControlResponse) command.PathControlResponse {
+			r.Selections[0].Revision = 0
+			return r
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api.modify = tc.modify
+			if _, err := owned.currentRoutingSelections(t.Context(), tags); err == nil {
+				t.Fatal("invalid selector response was accepted")
+			}
+		})
+	}
+	api.modify = nil
+	if _, err := owned.currentRoutingSelections(t.Context(), []string{tags[0], tags[0]}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("server accepted repeated selector: %v", err)
+	}
+	if _, err := owned.currentRoutingSelections(t.Context(), []string{tags[0], "missing-selector"}); status.Code(err) != codes.NotFound {
+		t.Fatalf("server accepted unknown selector: %v", err)
+	}
+}
+
+func TestRoutingPublicationKeepsOwnedCoreAcrossCompilationAndReadback(t *testing.T) {
+	engine, owned := ownedSelectorFixture(t)
+	const selector = "resproxy-main"
+	selectedTag := commitOwned(t, owned, selector, "initial", 441)
+	scope, err := NewCoreScope(owned, t.Context(), engine.Command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := NewManager("xray", engine.server, t.TempDir())
+	manager.Run = func(context.Context, string, ...string) ([]byte, error) {
+		return nil, errors.New("unscoped routing command")
+	}
+	captures := 0
+	manager.CoreScope = func() (*CoreScope, error) {
+		captures++
+		return scope, nil
+	}
+	previous := DefaultBaseConfig()
+	previous.ProbeBudget = 1
+	next := previous
+	next.Policies = []BasePolicy{{ID: "main", Rules: []RouteRule{{ID: "direct", Action: "direct", Domains: []string{"example.test"}}}}}
+	if err := manager.PublishRouting(t.Context(), previous, next); err != nil {
+		t.Fatal(err)
+	}
+	if captures != 1 {
+		t.Fatalf("routing update captured its core %d times", captures)
+	}
+	actual, err := scope.ConfirmedSelection(t.Context(), selector)
+	if err != nil || actual.Tag != selectedTag || actual.Node != "initial" {
+		t.Fatal("routing compilation replaced the confirmed owned selection", err)
+	}
 }
 
 func (fake *routingFake) run(_ context.Context, _ string, args ...string) ([]byte, error) {

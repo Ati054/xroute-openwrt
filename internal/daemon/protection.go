@@ -14,11 +14,30 @@ func protectionFile(paths Paths) string {
 }
 func ProtectionActive(paths Paths) bool { _, err := os.Stat(protectionFile(paths)); return err == nil }
 
-func ProtectCapture(ctx context.Context, config settings.Config, paths Paths) error {
-	return protectCapture(ctx, config, paths, true)
+func TransitionProtectionActive(paths Paths) bool {
+	body, err := os.ReadFile(protectionFile(paths))
+	return err == nil && string(body) == "planned routing transition\n"
 }
 
-func protectCapture(ctx context.Context, config settings.Config, paths Paths, preflight bool) error {
+type capturePreflight uint8
+
+const (
+	capturePreflightAlreadyChecked capturePreflight = iota
+	capturePreflightRequired
+	capturePreflightUnlessGuarded
+)
+
+func ProtectCapture(ctx context.Context, config settings.Config, paths Paths) error {
+	return protectCapture(ctx, config, paths, capturePreflightRequired, "transition")
+}
+
+// ReassertCapture reinstalls a transition guard after the old daemon exits.
+// The firewall still validates the replacement batch before committing it.
+func ReassertCapture(ctx context.Context, config settings.Config, paths Paths) error {
+	return protectCapture(ctx, config, paths, capturePreflightUnlessGuarded, "transition")
+}
+
+func protectCapture(ctx context.Context, config settings.Config, paths Paths, preflight capturePreflight, operation string) error {
 	if !config.Enabled || !config.RouteEnabled {
 		return nil
 	}
@@ -26,13 +45,13 @@ func protectCapture(ctx context.Context, config settings.Config, paths Paths, pr
 		if StartupFailed(paths) {
 			return applyCaptureRecovery(ctx, paths)
 		}
-		if preflight {
+		if preflight == capturePreflightRequired || (preflight == capturePreflightUnlessGuarded && !ProtectionActive(paths)) {
 			if err := requireCaptureCompatibility(ctx); err != nil {
 				return err
 			}
 		}
 		// The script publishes the marker before releasing the firewall lock.
-		return bootstrapCapture(ctx, config, paths)
+		return installCaptureGuard(ctx, config, paths, operation)
 	})
 }
 func ClearProtection(paths Paths) error {

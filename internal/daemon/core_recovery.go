@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Ati054/xroute-openwrt/internal/dnsroute"
@@ -47,6 +48,7 @@ func (budget *coreRecoveryBudget) verified(now time.Time) { budget.stableSince =
 // cancels in-flight calls before a new child is admitted. No second controller
 // or telemetry cache is created, and the old child's Wait completes first.
 type supervisedCore struct {
+	dnsPaths        atomic.Pointer[xray.OwnedRuntime]
 	routes          *dnsroute.Registry
 	routeCore       dnsroute.Core
 	onOOM           func()
@@ -81,10 +83,38 @@ func (supervisor *supervisedCore) withdraw(deadline time.Time) {
 	supervisor.ready = false
 	supervisor.recoveringUntil = deadline
 	supervisor.cancel()
+	supervisor.dnsPaths.Store(nil)
+	core := supervisor.current
 	if supervisor.routes != nil {
 		supervisor.routes.SetCore(dnsroute.Core{})
 	}
 	supervisor.mu.Unlock()
+	if core != nil {
+		core.stopAdmission()
+	}
+}
+
+func (supervisor *supervisedCore) pathScope() (*xray.CoreScope, error) {
+	supervisor.mu.RLock()
+	core, generation, ready := supervisor.current, supervisor.generation, supervisor.ready && !supervisor.closed
+	supervisor.mu.RUnlock()
+	if !ready || core == nil {
+		return nil, errCoreRecovering
+	}
+	return core.pathScope(generation)
+}
+
+// The registry calls this while holding its route lock. Atomic capture plus
+// stamp.CoreID avoids taking supervisor.mu in the reverse lock order, and
+// prevents a new core from accepting an old same-tag observation.
+func (supervisor *supervisedCore) dnsPathPinner() dnsroute.PathPinner {
+	return func(_ string, stamp dnsroute.Stamp) (*dnsroute.PinnedPath, error) {
+		paths := supervisor.dnsPaths.Load()
+		if paths == nil || stamp.CoreID == "" || paths.CoreID() != stamp.CoreID {
+			return nil, errCoreRecovering
+		}
+		return paths.PinDNSPath(stamp.Tag)
+	}
 }
 func (supervisor *supervisedCore) admit(core *runningCore) bool {
 	supervisor.mu.Lock()
@@ -97,8 +127,16 @@ func (supervisor *supervisedCore) admit(core *runningCore) bool {
 		if err != nil {
 			return false
 		}
+		core.ownedMu.RLock()
+		paths := core.owned
+		if paths != nil {
+			identity.Incarnation = paths.CoreID()
+		}
+		core.ownedMu.RUnlock()
+		supervisor.dnsPaths.Store(paths)
 		supervisor.routeCore = identity
 		supervisor.routes.SetCore(identity)
+		supervisor.routes.BatchPublisher(identity)(core.graphRoutes)
 	}
 	supervisor.current = core
 	supervisor.generation, supervisor.cancel = context.WithCancel(context.Background())
@@ -116,12 +154,20 @@ func (supervisor *supervisedCore) Close() error {
 	supervisor.closed = true
 	supervisor.ready = false
 	supervisor.cancel()
+	supervisor.dnsPaths.Store(nil)
 	if supervisor.routes != nil {
 		supervisor.routes.SetCore(dnsroute.Core{})
 	}
 	core := supervisor.current
 	supervisor.mu.Unlock()
 	return core.Close()
+}
+
+func (supervisor *supervisedCore) stopped() bool {
+	supervisor.mu.RLock()
+	core := supervisor.current
+	supervisor.mu.RUnlock()
+	return core != nil && core.lifetime != nil && core.lifetime.Err() != nil
 }
 
 func (supervisor *supervisedCore) routeObserver() func(string, string) {

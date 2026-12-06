@@ -7,6 +7,24 @@ import (
 	"time"
 )
 
+func TestStartupConfirmsSelectedPathBeforeSurveyingReserves(t *testing.T) {
+	controller, runtime, now := warmControllerFixture(t, 3, 2, 2)
+	controller.opts.StartupDone = make(chan struct{})
+	controller.warmStarted["route"] = false
+	item := controller.state["route"]
+	if err := controller.Tick(now); err != nil {
+		t.Fatal(err)
+	}
+	if !item.RuntimeConfirmed || len(runtime.probeCalls) == 0 {
+		t.Fatal("the selected path was not confirmed")
+	}
+	for _, node := range runtime.probeCalls {
+		if node != item.Selected {
+			t.Fatalf("surveyed reserve %s before publishing the selected path: %v", node, runtime.probeCalls)
+		}
+	}
+}
+
 func TestWarmInitialPairsConfirmWithoutThirdQualityJob(t *testing.T) {
 	for _, count := range []int{1, 3, 6} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {

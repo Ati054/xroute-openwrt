@@ -14,23 +14,45 @@ import (
 
 	"github.com/Ati054/xroute-openwrt/internal/agentport"
 	"github.com/Ati054/xroute-openwrt/internal/catalog"
+	"github.com/Ati054/xroute-openwrt/internal/dnsproxy"
 	"github.com/Ati054/xroute-openwrt/internal/health"
 	"github.com/Ati054/xroute-openwrt/internal/selection"
 	"github.com/Ati054/xroute-openwrt/internal/settings"
 )
 
 var ErrRestartRequired = errors.New("configuration requires service restart")
+var ErrManagedDNSUnavailable = errors.New("managed DNS is unavailable")
+
+const reloadWorkTimeout = 30 * time.Second
+const reloadReplyTimeout = 65 * time.Second
+const initReloadWorkTimeout = 65 * time.Second
+const initReloadReplyTimeout = 105 * time.Second
 
 type reloadRequest struct {
-	operation string
-	source    string
-	signature string
-	ctx       context.Context
-	reply     chan reloadResult
+	operation    string
+	source       string
+	signature    string
+	ticket       string
+	domain       string
+	routeApplyID string
+	ctx          context.Context
+	reply        chan reloadResult
 }
 type reloadResult struct {
-	Status string `json:"status"`
-	Error  string `json:"error,omitempty"`
+	Status     string                     `json:"status"`
+	Error      string                     `json:"error,omitempty"`
+	DNS        []dnsproxy.DiagnosticReply `json:"dns,omitempty"`
+	RouteApply *RouteApplyReceipt         `json:"route_apply,omitempty"`
+}
+
+type controlMessage struct {
+	Operation    string    `json:"operation"`
+	Source       string    `json:"source,omitempty"`
+	Domain       string    `json:"domain,omitempty"`
+	Signature    string    `json:"signature,omitempty"`
+	Ticket       string    `json:"ticket,omitempty"`
+	RouteApplyID string    `json:"route_apply_id,omitempty"`
+	Deadline     time.Time `json:"deadline"`
 }
 
 // Source URL/schedule edits are handled directly by subscriptionControl.
@@ -90,6 +112,8 @@ func applyMonitoringReload(ctx context.Context, previous, next settings.Config, 
 }
 
 func RequestReload(ctx context.Context, paths Paths) error {
+	ctx, cancel := context.WithTimeout(ctx, reloadReplyTimeout)
+	defer cancel()
 	return requestControlOperation(ctx, paths, "reload")
 }
 
@@ -102,12 +126,40 @@ func RequestCaptureRestore(ctx context.Context, paths Paths) error {
 }
 
 func requestControlOperation(ctx context.Context, paths Paths, operation string) error {
+	_, err := exchangeControl(ctx, paths, controlMessage{Operation: operation})
+	return err
+}
+
+func RequestDNSTest(ctx context.Context, paths Paths, domain, source string) ([]dnsproxy.DiagnosticReply, error) {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	message := controlMessage{Operation: "dns-test", Domain: domain, Source: source}
+	retry := time.NewTicker(150 * time.Millisecond)
+	defer retry.Stop()
+	for {
+		result, err := exchangeControl(ctx, paths, message)
+		if !errors.Is(err, ErrRestartRequired) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			return result.DNS, err
+		}
+		// Xray can answer the routing RPC before the controller publishes the
+		// managed DNS socket after Apply. Keep one deadline for both startup
+		// and the lookup, and retry only if the controller did not answer.
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-retry.C:
+		}
+	}
+}
+
+func exchangeControl(ctx context.Context, paths Paths, message controlMessage) (reloadResult, error) {
+	var result reloadResult
 	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", filepath.Join(paths.RunRoot, "reload.sock"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
-			return ErrRestartRequired
+			return result, ErrRestartRequired
 		}
-		return err
+		return result, err
 	}
 	defer conn.Close()
 	deadline, ok := ctx.Deadline()
@@ -115,26 +167,46 @@ func requestControlOperation(ctx context.Context, paths Paths, operation string)
 		deadline = time.Now().Add(30 * time.Second)
 	}
 	if err = conn.SetDeadline(deadline); err != nil {
-		return err
+		return result, err
 	}
-	if err = json.NewEncoder(conn).Encode(struct {
-		Operation string    `json:"operation"`
-		Deadline  time.Time `json:"deadline"`
-	}{operation, deadline}); err != nil {
-		return err
+	message.Deadline = deadline
+	if err = json.NewEncoder(conn).Encode(message); err != nil {
+		return result, err
 	}
-	var result reloadResult
-	if err = json.NewDecoder(io.LimitReader(conn, 4096)).Decode(&result); err != nil {
-		return err
+	if err = json.NewDecoder(io.LimitReader(conn, 32<<10)).Decode(&result); err != nil {
+		return result, err
 	}
 	switch result.Status {
 	case "applied":
-		return nil
+		return result, nil
 	case "restart":
-		return ErrRestartRequired
+		return result, ErrRestartRequired
+	case "unavailable":
+		return result, ErrManagedDNSUnavailable
+	case "superseded":
+		return result, ErrRouteApplySuperseded
+	case "rejected":
+		return result, ErrRouteApplyRejected
 	default:
-		return errors.New(result.Error)
+		return result, errors.New(result.Error)
 	}
+}
+
+func reloadDeadlines(started, caller time.Time, operation string) (work, reply time.Time) {
+	workBudget, replyBudget := reloadWorkTimeout, reloadReplyTimeout
+	if operation == "init-reload" {
+		workBudget, replyBudget = initReloadWorkTimeout, initReloadReplyTimeout
+	}
+	work, reply = started.Add(workBudget), started.Add(replyBudget)
+	if !caller.IsZero() {
+		if caller.Before(work) {
+			work = caller
+		}
+		if caller.Before(reply) {
+			reply = caller
+		}
+	}
+	return work, reply
 }
 
 func startReloadServer(ctx context.Context, paths Paths, immediate ...func(reloadRequest) (reloadResult, bool)) (<-chan reloadRequest, func(), error) {
@@ -160,25 +232,43 @@ func startReloadServer(ctx context.Context, paths Paths, immediate ...func(reloa
 			}
 			go func() {
 				defer conn.Close()
-				requestCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-				defer cancel()
-				deadline, _ := requestCtx.Deadline()
-				conn.SetDeadline(deadline.Add(time.Second))
-				var message struct {
-					Operation string    `json:"operation"`
-					Source    string    `json:"source"`
-					Signature string    `json:"signature"`
-					Deadline  time.Time `json:"deadline"`
+				started := time.Now()
+				workDeadline := started.Add(20 * time.Second)
+				if parent, ok := ctx.Deadline(); ok && parent.Before(workDeadline) {
+					workDeadline = parent
 				}
-				if err := json.NewDecoder(io.LimitReader(conn, 1024)).Decode(&message); err != nil || (message.Operation != "reload" && message.Operation != "refresh" && message.Operation != "wan-dns-refresh" && message.Operation != "capture-restore") {
+				if err := conn.SetDeadline(workDeadline.Add(time.Second)); err != nil {
 					return
 				}
-				if !message.Deadline.IsZero() && message.Deadline.Before(deadline) {
-					bounded, release := context.WithDeadline(requestCtx, message.Deadline)
-					defer release()
-					requestCtx = bounded
+				var message controlMessage
+				if err := json.NewDecoder(io.LimitReader(conn, 2048)).Decode(&message); err != nil {
+					return
 				}
-				request := reloadRequest{operation: message.Operation, source: message.Source, signature: message.Signature, ctx: requestCtx, reply: make(chan reloadResult, 1)}
+				switch message.Operation {
+				case "reload", "init-reload", "refresh", "wan-dns-refresh", "capture-restore", "dns-test", "route-apply-status":
+				default:
+					return
+				}
+				var replyDeadline time.Time
+				if message.Operation == "reload" || message.Operation == "init-reload" {
+					workDeadline, replyDeadline = reloadDeadlines(started, message.Deadline, message.Operation)
+					if err := conn.SetWriteDeadline(replyDeadline); err != nil {
+						return
+					}
+				} else if !message.Deadline.IsZero() && message.Deadline.Before(workDeadline) {
+					workDeadline = message.Deadline
+				}
+				requestCtx, cancel := context.WithDeadline(ctx, workDeadline)
+				defer cancel()
+				replyCtx := requestCtx
+				if !replyDeadline.IsZero() {
+					// Apply may stop while a committed publication is confirmed or
+					// a failed one rolls back. Let that operation report its result.
+					reply, release := context.WithDeadline(ctx, replyDeadline)
+					defer release()
+					replyCtx = reply
+				}
+				request := reloadRequest{operation: message.Operation, source: message.Source, signature: message.Signature, ticket: message.Ticket, domain: message.Domain, routeApplyID: message.RouteApplyID, ctx: requestCtx, reply: make(chan reloadResult, 1)}
 				result := reloadResult{Status: "error", Error: "reload busy or cancelled; retry Apply"}
 				if len(immediate) > 0 {
 					if answer, handled := immediate[0](request); handled {
@@ -190,7 +280,7 @@ func startReloadServer(ctx context.Context, paths Paths, immediate ...func(reloa
 				case requests <- request:
 					select {
 					case result = <-request.reply:
-					case <-requestCtx.Done():
+					case <-replyCtx.Done():
 					}
 				case <-requestCtx.Done():
 				}

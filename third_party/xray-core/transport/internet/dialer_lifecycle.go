@@ -11,6 +11,7 @@ type dialerLifetime struct {
 	retired  bool
 	cleaning chan struct{}
 	cleanups map[any]func()
+	drained  chan struct{}
 }
 
 // AcquireDialer keeps transport resources alive until the returned function is
@@ -25,6 +26,13 @@ func (s *MemoryStreamConfig) AcquireDialer() func() {
 		d.mu.Lock()
 	}
 	d.active++
+	if d.drained != nil {
+		select {
+		case <-d.drained:
+			d.drained = nil
+		default:
+		}
+	}
 	d.mu.Unlock()
 	var once sync.Once
 	return func() { once.Do(func() { d.finish(false) }) }
@@ -52,6 +60,37 @@ func (s *MemoryStreamConfig) RetireDialers() {
 	}
 }
 
+// WaitDialers is used only after the owning handler has stopped admitting
+// sessions and all its proxy/Mux producers have finished. It observes actual
+// transport leases and cleanup callbacks, never idle time or byte counters.
+func (s *MemoryStreamConfig) WaitDialers() {
+	if s == nil {
+		return
+	}
+	d := &s.dialers
+	d.mu.Lock()
+	if d.retired && d.active == 0 && d.cleaning == nil && len(d.cleanups) == 0 {
+		d.mu.Unlock()
+		return
+	}
+	if d.drained == nil {
+		d.drained = make(chan struct{})
+	}
+	finished := d.drained
+	d.mu.Unlock()
+	<-finished
+}
+
+func (d *dialerLifetime) notifyDrained() {
+	if d.retired && d.active == 0 && d.cleaning == nil && len(d.cleanups) == 0 && d.drained != nil {
+		select {
+		case <-d.drained:
+		default:
+			close(d.drained)
+		}
+	}
+}
+
 func (d *dialerLifetime) finish(retire bool) {
 	d.mu.Lock()
 	if retire {
@@ -60,6 +99,7 @@ func (d *dialerLifetime) finish(retire bool) {
 		d.active--
 	}
 	if !d.retired || d.active != 0 || d.cleaning != nil || len(d.cleanups) == 0 {
+		d.notifyDrained()
 		d.mu.Unlock()
 		return
 	}
@@ -75,5 +115,6 @@ func (d *dialerLifetime) finish(retire bool) {
 	d.mu.Lock()
 	close(d.cleaning)
 	d.cleaning = nil
+	d.notifyDrained()
 	d.mu.Unlock()
 }

@@ -92,19 +92,21 @@ type spareRing struct {
 }
 
 type spareBox struct {
-	ch   chan spareRing
-	busy atomic.Bool
-	last atomic.Int64
-	stop atomic.Bool
+	ch      chan spareRing
+	busy    atomic.Bool
+	last    atomic.Int64
+	stop    atomic.Bool
+	timerMu sync.Mutex
+	timer   *time.Timer
 }
 
 var spareBoxes sync.Map
 
-func spareBoxFor(config *Config) *spareBox {
-	if b, ok := spareBoxes.Load(config); ok {
+func spareBoxFor(stream *internet.MemoryStreamConfig) *spareBox {
+	if b, ok := spareBoxes.Load(stream); ok {
 		return b.(*spareBox)
 	}
-	b, _ := spareBoxes.LoadOrStore(config, &spareBox{ch: make(chan spareRing, spareCount)})
+	b, _ := spareBoxes.LoadOrStore(stream, &spareBox{ch: make(chan spareRing, spareCount)})
 	return b.(*spareBox)
 }
 
@@ -115,32 +117,63 @@ func dropSpare(s spareRing) {
 	s.storage.Close()
 }
 
-func takeSpare(config *Config, p params) (spareRing, bool) {
-	box := spareBoxFor(config)
+func takeSpare(stream *internet.MemoryStreamConfig, p params) (spareRing, bool) {
+	cached, ok := spareBoxes.Load(stream)
+	if !ok {
+		return spareRing{}, false
+	}
+	box := cached.(*spareBox)
 	for {
 		select {
 		case s := <-box.ch:
 			if time.Since(s.at) < p.sessionTTL*2/3 {
 				return s, true
 			}
-			go dropSpare(s)
+			release := stream.AcquireDialer()
+			go func() { defer release(); dropSpare(s) }()
 		default:
 			return spareRing{}, false
 		}
 	}
 }
 
-func warmSpares(streamSettings *internet.MemoryStreamConfig, config *Config, p params) {
-	spareBoxFor(config).last.Store(time.Now().UnixNano())
-	fillSpares(streamSettings, config, p)
+func warmSpares(streamSettings *internet.MemoryStreamConfig, p params) {
+	box := spareBoxFor(streamSettings)
+	streamSettings.RegisterDialerCleanup("xdrive-spares", func() {
+		box.stop.Store(true)
+		box.timerMu.Lock()
+		if box.timer != nil {
+			box.timer.Stop()
+			box.timer = nil
+		}
+		box.timerMu.Unlock()
+		spareBoxes.CompareAndDelete(streamSettings, box)
+		for {
+			select {
+			case spare := <-box.ch:
+				// The remote listener collects abandoned rings by its TTL.
+				// Retirement only closes the local unused session here.
+				spare.storage.Close()
+			default:
+				return
+			}
+		}
+	})
+	box.last.Store(time.Now().UnixNano())
+	fillSpares(streamSettings, box, p)
 }
 
-func fillSpares(streamSettings *internet.MemoryStreamConfig, config *Config, p params) {
-	box := spareBoxFor(config)
-	if !box.busy.CompareAndSwap(false, true) {
+func fillSpares(streamSettings *internet.MemoryStreamConfig, box *spareBox, p params) {
+	if box.stop.Load() {
+		return
+	}
+	release := streamSettings.AcquireDialer()
+	if box.stop.Load() || !box.busy.CompareAndSwap(false, true) {
+		release()
 		return
 	}
 	go func() {
+		defer release()
 		defer box.busy.Store(false)
 		for n := len(box.ch); n > 0; n-- {
 			select {
@@ -192,23 +225,34 @@ func fillSpares(streamSettings *internet.MemoryStreamConfig, config *Config, p p
 				return
 			}
 		}
-		time.AfterFunc(p.sessionTTL/4, func() {
+		box.timerMu.Lock()
+		if box.timer != nil {
+			box.timer.Stop()
+		}
+		box.timer = time.AfterFunc(p.sessionTTL/4, func() {
 			if !box.stop.Load() && time.Since(time.Unix(0, box.last.Load())) < spareIdleStop {
-				fillSpares(streamSettings, config, p)
+				fillSpares(streamSettings, box, p)
 			}
 		})
+		box.timerMu.Unlock()
 	}()
 }
 
-func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (stat.Connection, error) {
+func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (connection stat.Connection, err error) {
 	config, err := streamConfig(streamSettings)
 	if err != nil {
 		return nil, err
 	}
+	release := streamSettings.AcquireDialer()
+	defer func() {
+		if connection == nil {
+			release()
+		}
+	}()
 
 	p := paramsFromConfig(config)
 
-	spare, warm := takeSpare(config, p)
+	spare, warm := takeSpare(streamSettings, p)
 	storage, session, r := spare.storage, spare.session, spare.ring
 	if !warm {
 		storage, err = newStorage(streamSettings)
@@ -224,7 +268,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 		}
 	}
 
-	p = paramsForStorage(config, storage)
+	p = paramsForStorage(config, storage).forClient()
 
 	slots, ok := storage.(slotStore)
 	if ok && !warm {
@@ -235,18 +279,29 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	}
 
 	if ok {
-		warmSpares(streamSettings, config, p)
+		// Smaller routers allocate their Drive rings on demand.
+		if budget := clientMemoryBudget.Load(); budget == 0 || budget >= 64<<20 {
+			warmSpares(streamSettings, p)
+		}
 		errors.LogInfo(ctx, "opened session ", session, " in ", len(r.Up.Slots), " slots")
+		announceCtx, stopAnnounce := context.WithCancel(context.Background())
+		announcementDone := make(chan struct{})
 		conn := newSlotConn(context.Background(), slots, r.Up, r.Down, p, nil, func() {
+			stopAnnounce()
+			<-announcementDone
 			storage.Close()
+			release()
 		})
 		writer := conn.writer.(*slotWriter)
 		writer.first = make(chan []byte, 1)
 		go func() {
+			defer close(announcementDone)
 			var first []byte
 			select {
 			case first = <-writer.first:
 			case <-time.After(25 * time.Millisecond):
+			case <-announceCtx.Done():
+				return
 			}
 			announce, _ := json.Marshal(r)
 			if len(first) > 0 && len(first) <= slotInlineLimit {
@@ -257,7 +312,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 				}
 			}
 			// An announce failure surfaces as a connection error on the next Write/Read.
-			if err := storage.Put(context.Background(), announceName(session, time.Now()), announce); err != nil {
+			if err := storage.Put(announceCtx, announceName(session, time.Now()), announce); err != nil {
 				err = errors.New("failed to announce session ", session).Base(err)
 				writer.fail(err)
 				conn.reader.(*slotReader).setErr(err)
@@ -274,6 +329,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	return newConn(context.Background(), storage,
 		uplinkPrefix(session), downlinkPrefix(session), p, func() {
 			storage.Close()
+			release()
 		}), nil
 }
 

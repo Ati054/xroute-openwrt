@@ -50,3 +50,29 @@ func TestCoreExecutionModeMustBeExplicitAndExecutablePresent(t *testing.T) {
 		t.Fatal("missing binary accepted")
 	}
 }
+
+func TestSeparateCoreClosePreservesExitEvidenceForSupervisor(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "fake-core")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexec sleep 60\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	core, err := startCore("process", nil, "ignored", binary, "127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer core.Close()
+	if err := core.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-core.exited:
+		if err == nil {
+			t.Fatal("Close consumed the supervisor's sole exit result")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("exit evidence unavailable after Close")
+	}
+	if core.lifetime.Err() == nil {
+		t.Fatal("reaped process retained live core context")
+	}
+}

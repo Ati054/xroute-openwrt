@@ -77,6 +77,7 @@ type healthPolicy = healthcontract.Policy
 type healthState map[string]*policyHealthState
 
 type policyHealthState struct {
+	ownedDecision              *ownedHealthProof
 	WarmPlanningMarker         string                    `json:"-"`
 	WarmPlanningSignature      string                    `json:"-"`
 	WarmPlanningSamples        map[string][]healthSample `json:"-"`
@@ -325,9 +326,17 @@ func runHealth(ctx context.Context, opts Options) error {
 		}
 	}()
 	defer func() {
+		cleanup, done := context.WithTimeout(context.Background(), 5*time.Second)
+		defer done()
+		if err := primary.closeOwned(cleanup); err != nil {
+			log.Printf("agent: primary probe cleanup pending: %v", err)
+		}
 		primary.closeCatalog()
 		if responsive, ok := controller.runtime.(*responsiveSelectorRuntime); ok {
 			for _, lane := range responsive.backgrounds {
+				if err := lane.closeOwned(cleanup); err != nil {
+					log.Printf("agent: background probe cleanup pending: %v", err)
+				}
 				lane.closeCatalog()
 			}
 		}
@@ -375,21 +384,32 @@ func runHealth(ctx context.Context, opts Options) error {
 		if opts.OnProgress != nil {
 			opts.OnProgress()
 		}
-		if err := controller.Tick(time.Now()); err != nil {
-			if errors.Is(err, errHealthYield) {
+		tickErr := controller.Tick(time.Now())
+		if tickErr != nil {
+			if errors.Is(tickErr, errHealthYield) {
 				continue
 			}
-			log.Printf("agent: selector health probe failed safely; keeping previous selector: %v", err)
+			log.Printf("agent: selector health probe failed safely; keeping previous selector: %v", tickErr)
 		} else if err := controller.publishHotRuntimeReady(); err != nil {
 			log.Printf("agent: publish hot runtime readiness: %v", err)
 		}
-		if !controller.waitWithHealthCheckpoint(ctx, controller.nextInterval(), []string{opts.HealthPoolFile, opts.XrayReadyFile, opts.DNSGenerationFile}, 500*time.Millisecond, signals,
+		if !controller.waitWithHealthCheckpoint(ctx, controller.nextIntervalAfterTick(tickErr), []string{opts.HealthPoolFile, opts.XrayReadyFile, opts.DNSGenerationFile}, 500*time.Millisecond, signals,
 			func(signal xrayFailureSignal) bool {
 				return controller.acceptXrayFailureSignal(time.Now(), signal, primary)
 			}, opts.OnProgress) {
 			return nil
 		}
 	}
+}
+
+func (controller *healthController) nextIntervalAfterTick(tickErr error) time.Duration {
+	interval := controller.nextInterval()
+	// An error before the first selector readback can leave no per-policy retry
+	// scheduled. Retry promptly while the daemon is waiting for startup proof.
+	if tickErr != nil && controller.opts.startupInProgress() {
+		return min(interval, failureRetryInterval)
+	}
+	return interval
 }
 
 func (controller *healthController) nextInterval() time.Duration {
@@ -663,6 +683,8 @@ func (controller *healthController) Tick(now time.Time) error {
 			item.LastWorkingSelection.CandidateSignature == item.CandidateSignature
 		deferQuality := controller.opts.BackgroundBusy != nil && controller.opts.BackgroundBusy() &&
 			activeFailures == 0 && reconciliationMatches && knownWorking
+		deferQuality = deferQuality || controller.opts.startupInProgress() && confirmedReconciliation &&
+			item.Selected != "" && item.Selected != "block" && activeFailures == 0
 		// Finish a pending fast proof before due quality work. A confirmed outage
 		// still enters tickPolicy immediately to probe reserves, not the active.
 		if controller.transitions[policyID] != nil || warmWork || activeFailures >= policySettings(contract.Policy, contract.Mode).failureThreshold ||
@@ -693,7 +715,23 @@ func (controller *healthController) Tick(now time.Time) error {
 		completed := err == nil
 		if contract.WANFallbackSelector != "" && completed && item.RuntimeConfirmed {
 			if fallback, ok := controller.runtime.(ruleFallbackRuntime); ok {
-				active, fallbackErr := fallback.ReconcileRuleFallback(policyID, item.Selected == "block")
+				var active bool
+				var fallbackErr error
+				if controller.opts.CoreScope != nil {
+					owned, ok := controller.runtime.(interface {
+						ReconcileOwnedRuleFallback(string, bool, ownedHealthProof) (bool, error)
+					})
+					if !ok || item.ownedDecision == nil {
+						fallbackErr = errHealthYield
+					} else {
+						active, fallbackErr = owned.ReconcileOwnedRuleFallback(policyID, item.Selected == "block", *item.ownedDecision)
+						if fallbackErr == nil {
+							controller.rememberOwnedDecision(policyID, item.Selected, nil)
+						}
+					}
+				} else {
+					active, fallbackErr = fallback.ReconcileRuleFallback(policyID, item.Selected == "block")
+				}
 				dirty = dirty || active != item.WANFallbackActive
 				item.WANFallbackActive = active
 				if fallbackErr != nil {
@@ -837,16 +875,16 @@ func (controller *healthController) tickPolicy(now time.Time, policyID string, c
 	}
 	previousSelected, previousConfirmed := item.RuntimeSelected, item.RuntimeConfirmed
 	if len(candidates) == 0 {
-		actual, err := controller.runtime.Current(policyID)
+		actual, err := controller.currentNode(policyID)
 		if err != nil {
 			return err
 		}
 		// Keep an already confirmed empty selector stable, including its rule WAN fallback.
 		if actual != "block" || warm {
-			if err := controller.runtime.Select(policyID, "block"); err != nil {
+			if err := controller.selectNode(policyID, "block"); err != nil {
 				return err
 			}
-			actual, err = controller.runtime.Current(policyID)
+			actual, err = controller.currentNode(policyID)
 			if err != nil {
 				return err
 			}
@@ -874,7 +912,7 @@ func (controller *healthController) tickPolicy(now time.Time, policyID string, c
 	signature := strings.Join(candidates, "\n")
 	selected := item.Selected
 	replacedRemovedActive := false
-	actual, actualErr := controller.runtime.Current(policyID)
+	actual, actualErr := controller.currentNode(policyID)
 	if actualErr != nil {
 		item.RuntimeConfirmed = false
 		item.RuntimeSelected = ""
@@ -905,7 +943,7 @@ func (controller *healthController) tickPolicy(now time.Time, policyID string, c
 			if pending {
 				return errPolicyTransitionPending
 			}
-			if err := controller.runtime.Select(policyID, replacement); err != nil {
+			if err := controller.selectNode(policyID, replacement); err != nil {
 				item.RuntimeConfirmed = false
 				item.RuntimeSelected = actual
 				item.RuntimeObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -949,7 +987,7 @@ func (controller *healthController) tickPolicy(now time.Time, policyID string, c
 		}
 	}
 	if !controller.warmStarted[policyID] || !item.RuntimeConfirmed || selected != actual {
-		if err := controller.runtime.Select(policyID, selected); err != nil {
+		if err := controller.selectNode(policyID, selected); err != nil {
 			return err
 		}
 		item.Selected = selected
@@ -1039,9 +1077,17 @@ func (controller *healthController) tickPolicy(now time.Time, policyID string, c
 	} else if !emergencySwitched {
 		if warm {
 			probeTargets = append(probeTargets, selected)
-			for _, candidate := range uniqueCandidates(append(changedOutbounds, candidates...)) {
-				if candidate != selected && len(probeTargets) < p.batch {
-					probeTargets = append(probeTargets, candidate)
+			// Confirm the selected path for every profile before spending the
+			// startup window surveying additional healthy candidates.
+			batch := p.batch
+			if controller.opts.startupInProgress() {
+				batch = 1
+			}
+			if batch > 1 {
+				for _, candidate := range uniqueCandidates(append(changedOutbounds, candidates...)) {
+					if candidate != selected && len(probeTargets) < batch {
+						probeTargets = append(probeTargets, candidate)
+					}
 				}
 			}
 		} else {
@@ -1412,14 +1458,14 @@ func (controller *healthController) tickPolicy(now time.Time, policyID string, c
 			if allowed {
 				target = desired
 			}
-			if err := controller.runtime.Select(selector, target); err != nil {
+			if err := controller.selectNode(selector, target); err != nil {
 				return err
 			}
 			serviceStatus[serviceID] = serviceHealthStatus{selector, target, allowed}
 		}
 	}
 	if desired != selected {
-		if err := controller.runtime.Select(policyID, desired); err != nil {
+		if err := controller.selectNode(policyID, desired); err != nil {
 			return err
 		}
 		item.Selected = desired

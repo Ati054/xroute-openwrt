@@ -65,6 +65,30 @@ func TestWritePoolCarriesFullSelectedInventory(t *testing.T) {
 	}
 }
 
+func TestPreparePoolDoesNotSubstituteSubscriptionForNamedConnection(t *testing.T) {
+	nodes := []catalog.Node{{ID: "unrelated", ProviderID: "available", Protocol: "socks", Server: "192.0.2.1", Port: 1080}}
+	prepared, err := PreparePool(nodes, []settings.Policy{
+		{ID: "cascade", Mode: "best", ConnectionTarget: "named-cascade", SelectionOrder: []string{"all:*"}, WANFallback: true},
+		{ID: "vpn", Mode: "best", ConnectionTarget: "named-vpn", SelectionOrder: []string{"all:*"}},
+		{ID: "normal", Mode: "best", SelectionOrder: []string{"all:*"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"cascade", "vpn"} {
+		if got := prepared.pool.Policies["resproxy-"+id]; len(got) != 0 {
+			t.Fatalf("named connection %s selected unrelated candidates: %v", id, got)
+		}
+	}
+	if got := prepared.pool.Policies["resproxy-normal"]; len(got) != 1 || got[0] != "unrelated" {
+		t.Fatalf("subscription route lost its intended candidate: %v", got)
+	}
+	if prepared.pool.HealthPolicies["resproxy-cascade"].WANFallbackSelector != xray.WANFallbackTag("cascade") ||
+		prepared.pool.HealthPolicies["resproxy-vpn"].WANFallbackSelector != "" {
+		t.Fatal("outage behavior changed")
+	}
+}
+
 func TestWritePoolPrefiltersOnlyNumericTCPVLESS(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "health-pool.json")
 	nodes := []catalog.Node{

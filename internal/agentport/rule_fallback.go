@@ -14,6 +14,9 @@ type ruleFallbackRuntime interface {
 // Only a completed health decision can authorize WAN. Startup, interrupted
 // probes and local API failures do not. The main selector stays fail-closed.
 func (runtime *xraySelectorRuntime) ReconcileRuleFallback(policy string, outage bool) (bool, error) {
+	if runtime.opts.CoreScope != nil {
+		return runtime.reconcileOwnedFallback(policy, outage)
+	}
 	xray.MutationMu.Lock()
 	defer xray.MutationMu.Unlock()
 	tag := runtime.pool.HealthPolicies[policy].WANFallbackSelector
@@ -42,11 +45,15 @@ func (runtime *xraySelectorRuntime) ReconcileRuleFallback(policy string, outage 
 func (runtime *xraySelectorRuntime) setRuleFallbackMember(tag, member string) error {
 	actual, err := runtime.selectedRuntimeMember(tag)
 	if err != nil {
+		runtime.publishRuleFallback(tag, "")
 		return err
 	}
 	if actual == member {
+		runtime.publishRuleFallback(tag, member)
 		return nil
 	}
+	// Revoke the previous authorization before a possibly uncertain mutation.
+	runtime.publishRuleFallback(tag, "")
 	if runtime.control != nil {
 		err = runtime.control.override(runtime.requestContext(), tag, member)
 	} else {
@@ -55,9 +62,16 @@ func (runtime *xraySelectorRuntime) setRuleFallbackMember(tag, member string) er
 	}
 	confirmed, readErr := runtime.selectedRuntimeMember(tag)
 	if readErr == nil && confirmed == member {
+		runtime.publishRuleFallback(tag, member)
 		return nil
 	}
 	return fmt.Errorf("rule fallback selector %q was not confirmed: %w", tag, errors.Join(err, readErr, errors.New("selector mismatch")))
+}
+
+func (runtime *xraySelectorRuntime) publishRuleFallback(tag, member string) {
+	if runtime.routePublisher != nil {
+		runtime.routePublisher(tag, member)
+	}
 }
 
 func (runtime *responsiveSelectorRuntime) ReconcileRuleFallback(policy string, outage bool) (bool, error) {
@@ -85,6 +99,7 @@ func (runtime *xraySelectorRuntime) reconcileFallbackSelection(policy, tag, memb
 				return err
 			}
 			if fallback == "direct-wan" {
+				runtime.publishRuleFallback(tag, fallback)
 				return nil
 			}
 		}

@@ -6,41 +6,43 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Ati054/xroute-openwrt/internal/rulesets"
+	dnsproto "github.com/xtls/xray-core/common/protocol/dns"
 )
 
 func (r RouteRule) hasConditions() bool {
 	return r.Network != "" || len(r.Protocols)+len(r.Inbounds) > 0 || r.Ports != ""
 }
-func validPorts(value string) bool {
-	if value == "" {
-		return true
+
+// Inputs have been validated by BaseConfig. An empty result drops the match.
+func intersectServicePorts(user, service string) string {
+	if user == "" {
+		return service
 	}
-	if len(value) > 512 {
-		return false
-	}
-	for _, part := range strings.Split(value, ",") {
-		edges := strings.Split(part, "-")
-		if len(edges) > 2 {
-			return false
+	rangeOf := func(span string) (int, int) {
+		first, last, ranged := strings.Cut(span, "-")
+		low, _ := strconv.Atoi(first)
+		if !ranged {
+			return low, low
 		}
-		previous := 0
-		for _, edge := range edges {
-			if edge == "" || strings.TrimSpace(edge) != edge {
-				return false
+		high, _ := strconv.Atoi(last)
+		return low, high
+	}
+	var result []string
+	for span := range strings.SplitSeq(user, ",") {
+		low, high := rangeOf(span)
+		for allowed := range strings.SplitSeq(service, ",") {
+			first, last := rangeOf(allowed)
+			start, end := max(low, first), min(high, last)
+			if start == end {
+				result = append(result, strconv.Itoa(start))
+			} else if start < end {
+				result = append(result, strconv.Itoa(start)+"-"+strconv.Itoa(end))
 			}
-			for _, c := range edge {
-				if c < '0' || c > '9' {
-					return false
-				}
-			}
-			number, err := strconv.Atoi(edge)
-			if err != nil || number < 1 || number > 65535 || number < previous {
-				return false
-			}
-			previous = number
 		}
 	}
-	return true
+	return strings.Join(result, ",")
 }
 func (r RouteRule) validateConditions() error {
 	if !utf8.ValidString(r.Name) || utf8.RuneCountInString(r.Name) > 120 || strings.IndexFunc(r.Name, unicode.IsControl) >= 0 {
@@ -49,7 +51,7 @@ func (r RouteRule) validateConditions() error {
 	if r.Network != "" && r.Network != "tcp" && r.Network != "udp" && r.Network != "tcp,udp" {
 		return fmt.Errorf("invalid network in rule %q", r.ID)
 	}
-	if !validPorts(r.Ports) {
+	if !rulesets.ValidPorts(r.Ports) {
 		return fmt.Errorf("invalid ports in rule %q", r.ID)
 	}
 	for _, protocol := range r.Protocols {
@@ -74,7 +76,7 @@ func applyRuleConditions(target map[string]any, r RouteRule, inbounds []string) 
 		selected = nil
 		for _, tag := range inbounds {
 			for _, kind := range r.Inbounds {
-				if kind == "transparent" && (tag == "resproxy-transparent" || tag == "resproxy-transparent6" || tag == "resproxy-dns-transparent" || tag == "resproxy-dns-transparent6") || kind == "socks" && tag == "resproxy-socks" {
+				if kind == "transparent" && (strings.HasPrefix(tag, "resproxy-transparent") || dnsproto.IsManagedInbound(tag)) || kind == "socks" && tag == "resproxy-socks" {
 					selected = append(selected, tag)
 					break
 				}

@@ -3,6 +3,7 @@ package agentport
 import (
 	"bytes"
 	"encoding/json"
+	"path/filepath"
 	"testing"
 
 	"github.com/Ati054/xroute-openwrt/internal/catalog"
@@ -15,7 +16,7 @@ func TestIndexedHealthPoolUsesMetadataAndLazyDefinitions(t *testing.T) {
 	s := generation.Store{Root: t.TempDir()}
 	defer catalog.ReleaseRecordReaders(s.IndexedRoot())
 	nodes := []catalog.Node{{ID: "a", Label: "First", ProviderID: "source", Protocol: "vless", Server: "first.example", Port: 443, Credentials: map[string]string{"uuid": "2f1c08fc-3f43-4e95-8f57-f8bded750a1a"}},
-		{ID: "b", Label: "Second", ProviderID: "source", Protocol: "vless", Server: "second.example", Port: 443, Credentials: map[string]string{"uuid": "96f81313-e2c0-4a16-bbb6-9e54d393761b"}}}
+		{ID: "b", Label: "Second", ProviderID: "removed", Protocol: "vless", Server: "second.example", Port: 443, Credentials: map[string]string{"uuid": "96f81313-e2c0-4a16-bbb6-9e54d393761b"}}}
 	id, err := s.StageIndexed(t.Context(), nodes, xray.RenderOutbound)
 	if err != nil {
 		t.Fatal(err)
@@ -59,4 +60,22 @@ func TestIndexedHealthPoolUsesMetadataAndLazyDefinitions(t *testing.T) {
 	if _, err = pool.outboundDefinition(t.Context(), "b"); err == nil {
 		t.Fatal("definition fingerprint mismatch was accepted")
 	}
+
+	t.Run("removed source in recovery catalog", func(t *testing.T) {
+		policies := []settings.Policy{{ID: "all", Mode: "best", SelectionOrder: []string{"all:*"}}}
+		path := filepath.Join(t.TempDir(), "health-pool.json")
+		if err := WritePool(path, metadata[:1], policies); err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := new(healthPoolCache).load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := snapshot.pool.outboundDefinition(t.Context(), "a"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := snapshot.pool.outboundDefinition(t.Context(), "b"); err == nil {
+			t.Fatal("removed source was exposed through the recovery catalog")
+		}
+	})
 }

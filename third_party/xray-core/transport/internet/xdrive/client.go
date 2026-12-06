@@ -152,6 +152,9 @@ func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings
 	// fronting takes only the address and port, the network stays that of the
 	// dial, which is UDP for h3 though the destination is built as TCP
 	dial := func(ctx context.Context, network, addr string) (net.Conn, net.Destination, error) {
+		if err := connCtx.Err(); err != nil {
+			return nil, net.Destination{}, err
+		}
 		host, err := net.ParseDestination(network + ":" + addr)
 		if err != nil {
 			return nil, host, errors.New("bad address: ", addr).Base(err)
@@ -165,6 +168,9 @@ func newServiceClient(connCtx context.Context, h1Hosts *sync.Map, streamSettings
 			}
 		}
 
+		// The cloud API is what brings this transport up. Its socket cannot
+		// use an Xray DNS route which waits for that same transport.
+		ctx = internet.WithTransportBootstrap(ctx)
 		var conn net.Conn
 		switch {
 		case streamSettings.FinalMask == nil:
@@ -364,13 +370,13 @@ type connPool struct {
 	xmux *splithttp.XmuxManager
 }
 
-func newConnPool(config *splithttp.XmuxConfig, newClient func(connCtx context.Context) *http.Client) *connPool {
+func newConnPool(lifetime context.Context, config *splithttp.XmuxConfig, newClient func(connCtx context.Context) *http.Client) *connPool {
 	var xmuxConfig splithttp.XmuxConfig
 	if config != nil {
 		xmuxConfig = *config
 	}
 	return &connPool{xmux: splithttp.NewXmuxManager(xmuxConfig, func() splithttp.XmuxConn {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(lifetime)
 		return &poolConn{next: newClient(ctx).Transport, cancel: cancel}
 	})}
 }

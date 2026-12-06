@@ -50,9 +50,6 @@ var (
 	driveMaxAnnounce    = 1 << 20
 )
 
-// maxBodyKey lets a caller tighten the response-body cap (announcements).
-type maxBodyKey struct{}
-
 // tokenFlight is one shared foreground token fetch; waiters read its result
 // after done closes instead of starting their own fetch.
 type tokenFlight struct {
@@ -107,7 +104,7 @@ type driveShared struct {
 	throttle  atomic.Int64
 }
 
-func newDriveStorage(streamSettings *internet.MemoryStreamConfig, config *Config) (*driveStorage, error) {
+func newDriveStorage(lifetime context.Context, streamSettings *internet.MemoryStreamConfig, config *Config) (*driveStorage, error) {
 	if config.RemoteFolder == "" {
 		return nil, errors.New(`empty "remoteFolder", it must be a Google Drive folder id`)
 	}
@@ -121,10 +118,10 @@ func newDriveStorage(streamSettings *internet.MemoryStreamConfig, config *Config
 	}
 
 	h1Hosts := new(sync.Map)
-	client := newServiceClient(context.Background(), h1Hosts, streamSettings, driveTimeout, driveMaxInflight)
+	client := newServiceClient(lifetime, h1Hosts, streamSettings, driveTimeout, driveMaxInflight)
 	return &driveStorage{
 		driveShared: &driveShared{
-			conns: newConnPool(config.Xmux, func(connCtx context.Context) *http.Client {
+			conns: newConnPool(lifetime, config.Xmux, func(connCtx context.Context) *http.Client {
 				return newServiceClient(connCtx, h1Hosts, streamSettings, driveTimeout, driveMaxInflight)
 			}),
 			folder:       config.RemoteFolder,
@@ -438,8 +435,8 @@ func (s *driveStorage) do(ctx context.Context, method, target, contentType strin
 
 		began := time.Now()
 		resp, err := s.client.Do(req)
-		<-pool
 		if err != nil {
+			<-pool
 			timedOut := attemptCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
 			cancel()
 			if timedOut {
@@ -456,13 +453,11 @@ func (s *driveStorage) do(ctx context.Context, method, target, contentType strin
 				attempt+1, " of ", driveMaxAttempts)
 			continue
 		}
-		limit := int64(driveMaxResponse)
-		if v, ok := ctx.Value(maxBodyKey{}).(int64); ok && v > 0 {
-			limit = v
-		}
+		limit := responseLimit(ctx, int64(driveMaxResponse))
 		payload, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		resp.Body.Close()
 		cancel()
+		<-pool
 		if err != nil {
 			if ctx.Err() != nil {
 				return 0, nil, ctx.Err()
@@ -738,6 +733,9 @@ func (s *driveStorage) getInline(ctx context.Context, id string) ([]byte, error)
 	if err != nil {
 		return nil, errors.New("the inline data is not valid base64").Base(err)
 	}
+	if int64(len(data)) > responseLimit(ctx, maxSegmentBytes) {
+		return nil, errors.New("Drive inline data exceeds size limit")
+	}
 	return data, nil
 }
 
@@ -879,6 +877,7 @@ func (s *driveStorage) setSlot(ctx context.Context, id, description string, body
 // readDescription implements slotStore
 func (s *driveStorage) readDescription(ctx context.Context, id string) (string, error) {
 	ctx = context.WithValue(ctx, attemptKey{}, driveSlotRead)
+	ctx = context.WithValue(ctx, maxBodyKey{}, int64(64<<10))
 	status, payload, err := s.do(ctx, http.MethodGet,
 		s.filesURL+"/"+url.PathEscape(id)+"?fields=description&supportsAllDrives=true", "", nil)
 	switch {

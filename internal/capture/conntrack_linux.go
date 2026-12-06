@@ -30,6 +30,7 @@ type ctScope struct {
 	local, ingress map[netip.Addr]bool
 	clients        []netip.Prefix
 	port           uint16
+	profilePorts   map[uint16]bool
 }
 
 // Netlink attribute lengths exclude alignment padding; their headers are native
@@ -124,8 +125,8 @@ func ctReadEntry(data []byte) (entry ctEntry, valid bool) {
 
 func (scope ctScope) matches(entry ctEntry) bool {
 	a, b := entry.original, entry.reply
-	if entry.status&(1<<5) == 0 || a.dport != 53 || b.sport != scope.port || a.protocol != b.protocol ||
-		a.source != b.target || a.sport != b.dport || scope.local[a.target] || !scope.ingress[b.source] {
+	if entry.status&(1<<5) == 0 || a.dport != 53 || (b.sport != scope.port && !scope.profilePorts[b.sport]) || a.protocol != b.protocol ||
+		a.source != b.target || a.sport != b.dport || (scope.profilePorts == nil && scope.local[a.target]) || !scope.ingress[b.source] {
 		return false
 	}
 	for _, prefix := range scope.clients {
@@ -141,10 +142,33 @@ func (scope ctScope) matches(entry ctEntry) bool {
 // DNS, ordinary TCP/UDP sessions and other services' redirects are retained.
 // Tuple + kernel connection ID + zone prevent deleting a reused connection.
 func PruneLegacyDNS(ctx context.Context, iface string, port int, additional []string) (int, error) {
-	if !interfaceName.MatchString(iface) || port < 1024 || port > 65535 || len(additional) > 256 {
+	if port < 1024 || port > 65535 {
+		return 0, errors.New("invalid legacy DNS port")
+	}
+	return pruneDNSMappings(ctx, iface, uint16(port), additional, nil)
+}
+
+// PruneProfileDNS also retires router-local REDIRECTs, because an old
+// conntrack entry may still point to a previous device profile.
+func PruneProfileDNS(ctx context.Context, iface string, ports []int) (int, error) {
+	if len(ports) == 0 || len(ports) > 19 {
+		return 0, errors.New("invalid profile DNS port set")
+	}
+	allowed := make(map[uint16]bool, len(ports))
+	for _, port := range ports {
+		if port < 1024 || port > 65535 {
+			return 0, errors.New("invalid profile DNS port")
+		}
+		allowed[uint16(port)] = true
+	}
+	return pruneDNSMappings(ctx, iface, 0, nil, allowed)
+}
+
+func pruneDNSMappings(ctx context.Context, iface string, port uint16, additional []string, profilePorts map[uint16]bool) (int, error) {
+	if !interfaceName.MatchString(iface) || len(additional) > 256 {
 		return 0, errors.New("invalid legacy DNS cleanup scope")
 	}
-	scope := ctScope{local: map[netip.Addr]bool{}, ingress: map[netip.Addr]bool{}, port: uint16(port)}
+	scope := ctScope{local: map[netip.Addr]bool{}, ingress: map[netip.Addr]bool{}, port: port, profilePorts: profilePorts}
 	interfaces, err := net.Interfaces()
 	if err != nil {
 		return 0, err

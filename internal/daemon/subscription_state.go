@@ -30,9 +30,9 @@ func (s *subscriptionRefreshState) sync(sources []settings.Subscription, now tim
 	for _, source := range sources {
 		hasDaily = hasDaily || source.UpdateMode == "daily"
 		previous, seen := s.settings[source.ID]
-		if !seen || previous.URL != source.URL || previous.FetchVia != source.FetchVia || previous.MaxNodes != source.MaxNodes {
+		if !seen || previous.URL != source.URL || previous.Kind != source.Kind || previous.InputRef != source.InputRef || previous.FetchVia != source.FetchVia || previous.MaxNodes != source.MaxNodes {
 			// Conditional validators belong to the downloaded resource, not its
-			// source name. A new URL must fetch a complete body before publication.
+			// source name. A new URL or private input must load a complete body.
 			delete(s.etags, source.ID)
 			delete(s.probeCursors, source.ID)
 			s.nextRefresh[source.ID] = now

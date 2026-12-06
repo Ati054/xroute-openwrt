@@ -120,9 +120,14 @@ func PreparePool(nodes []catalog.Node, policies []settings.Policy) (*PreparedPoo
 	}
 	for _, configured := range policies {
 		tag := "resproxy-" + configured.ID
-		candidates, groups, err := selection.Candidates(nodes, configured.SelectionOrder, configured.NodeFilter)
-		if err != nil {
-			return nil, fmt.Errorf("policy %q selectors: %w", configured.ID, err)
+		var candidates []string
+		var groups map[string]int
+		if configured.ConnectionTarget == "" {
+			var err error
+			candidates, groups, err = selection.Candidates(nodes, configured.SelectionOrder, configured.NodeFilter)
+			if err != nil {
+				return nil, fmt.Errorf("policy %q selectors: %w", configured.ID, err)
+			}
 		}
 		contractGroups := make([]healthGroup, 0, len(configured.SelectionOrder))
 		for index, selector := range configured.SelectionOrder {

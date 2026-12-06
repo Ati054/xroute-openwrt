@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+case "${1:-}:$#" in
+ export:1) exec /usr/bin/resproxyd backup-export ;;
+ import:2) exec /usr/bin/resproxyd backup-import "$2" ;;
+ *) exit 2 ;;
+esac

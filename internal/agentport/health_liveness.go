@@ -42,7 +42,7 @@ func (controller *healthController) checkActiveAvailability(now time.Time, polic
 	}
 	delete(controller.forceLiveness, policyID)
 	savedChanged := rememberWorkingSelection(contract, item)
-	actual, err := controller.runtime.Current(policyID)
+	actual, err := controller.currentNode(policyID)
 	if err != nil {
 		item.LatencyComparisons = nil
 		item.RuntimeConfirmed = false

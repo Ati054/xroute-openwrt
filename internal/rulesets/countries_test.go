@@ -74,3 +74,28 @@ func (b repeatedByte) Read(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+func TestRussianAggregateSharesDownloadedCountryList(t *testing.T) {
+	selected := map[string]CountrySelection{"ru": {Geosite: true}}
+	bulk := func(context.Context) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("lists:\n  - name: \"category-ru\"\n    length: 1\n    rules:\n      - \"domain:from-release.example\"\n")), nil
+	}
+	fetches := 0
+	raw := func(_ context.Context, name string) (string, error) {
+		fetches++
+		if name != "category-ru" {
+			t.Fatalf("unexpected raw list: %s", name)
+		}
+		return "raw-source.example\n", nil
+	}
+	got, _, err := BuildSelected(t.Context(), []string{"ru-all"}, selected, Snapshot{}, raw, bulk, nil)
+	if err != nil || fetches != 0 || !reflect.DeepEqual(got.Packs["ru-all"], got.Countries["ru"].Geosite) {
+		t.Fatalf("country list was not reused: %d requests, %v", fetches, err)
+	}
+	offline := func(context.Context) (io.ReadCloser, error) { return nil, errors.New("offline") }
+	got, _, err = BuildSelected(t.Context(), []string{"ru-all"}, selected, got, raw, offline, nil)
+	if err != nil || fetches != 1 || !reflect.DeepEqual(got.Packs["ru-all"].Suffix, []string{"raw-source.example"}) ||
+		!reflect.DeepEqual(got.Countries["ru"].Geosite.Suffix, []string{"from-release.example"}) {
+		t.Fatalf("fallback lost the last good country list: %d requests, %v", fetches, err)
+	}
+}

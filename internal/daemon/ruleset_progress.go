@@ -37,7 +37,7 @@ func initialRulesetProgress(config settings.Config, snapshot rulesets.Snapshot) 
 	status := rulesetStatus{Phase: "starting", ActiveUpdated: snapshot.UpdatedAt, Packs: packs}
 	if err != nil {
 		status.Phase, status.Error = "error", err.Error()
-	} else if len(packs) == 0 {
+	} else if len(packs) == 0 && len(selectedRuleFeeds(config)) == 0 {
 		status.Phase = "unused"
 	}
 	return status

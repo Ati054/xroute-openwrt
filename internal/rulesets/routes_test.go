@@ -16,7 +16,7 @@ type routeTransport func(*http.Request) (*http.Response, error)
 func (f routeTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestEveryRulesetDownloadUsesSelectedTransportAndWANFallback(t *testing.T) {
-	for _, kind := range []string{"services", "geoip", "geosite"} {
+	for _, kind := range []string{"services", "geoip", "geosite", "service-networks"} {
 		t.Run(kind, func(t *testing.T) {
 			var calls []string
 			makeRoute := func(name string, fail bool) http.RoundTripper {
@@ -40,6 +40,8 @@ func TestEveryRulesetDownloadUsesSelectedTransportAndWANFallback(t *testing.T) {
 					_, err = FallbackFetch(HTTPFetch(time.Second, proxy), HTTPFetch(time.Second, direct))(context.Background(), "youtube")
 				case "geoip":
 					_, err = FallbackFetch(GeoIPHTTPFetch(time.Second, proxy), GeoIPHTTPFetch(time.Second, direct))(context.Background(), "cn")
+				case "service-networks":
+					_, err = FallbackFetch(ServiceNetworkHTTPFetch(time.Second, proxy), ServiceNetworkHTTPFetch(time.Second, direct))(context.Background(), discordCIDRs)
 				case "geosite":
 					var body io.ReadCloser
 					body, err = GeoSiteReleaseHTTPFetch(time.Second, proxy)(context.Background())
@@ -77,6 +79,9 @@ func TestRulesetTransportCannotOverrideRedirectGuard(t *testing.T) {
 	}
 	if _, err := GeoSiteReleaseHTTPFetch(time.Second, transport)(context.Background()); err == nil {
 		t.Fatal("GeoSite redirect accepted")
+	}
+	if _, err := ServiceNetworkHTTPFetch(time.Second, transport)(context.Background(), discordCIDRs); err == nil {
+		t.Fatal("service-network redirect accepted")
 	}
 }
 

@@ -1,0 +1,152 @@
+#!/bin/sh
+
+[ "$#" -ge 1 ] && [ "$#" -le 2 ] || exit 2
+if [ "$#" -eq 2 ]; then
+ [ "${#2}" -eq 32 ] || exit 2
+ case "$2" in *[!a-f0-9]*) exit 2;; esac
+fi
+
+operation="$1"
+shift
+receipts=/var/run/resproxy/route-apply-workers
+client=/usr/libexec/resproxy/route-receipt
+
+config_revision() {
+ local hash
+ hash=$(sha256sum /etc/config/resproxy) || return 1
+ printf '%s\n' "${hash%% *}"
+}
+
+receipt_status() {
+ printf '%s\n' "$1" | jsonfilter -e '@.status'
+}
+
+read_receipt() {
+ local reply receipt id status code=0
+ if [ -x "$client" ]; then
+  reply=$("$client" "$@") || code=$?
+  case "$code" in
+   0)
+    [ "$(receipt_status "$reply")" = applied ] || return 1
+    receipt=$(printf '%s\n' "$reply" | jsonfilter -e '@.route_apply') || return 1
+    id=$(printf '%s\n' "$receipt" | jsonfilter -e '@.id') || return 1
+    [ "$id" = "${1:-}" ] || return 1
+    status=$(receipt_status "$receipt") || return 1
+    case "$status" in applied|pending|disabled|failed|superseded) ;; *) return 1 ;; esac
+    printf '%s\n' "$receipt"
+    return 0
+    ;;
+   2) ;; # Only the full CLI can prove disabled routing without a controller.
+   *) return 1;;
+  esac
+ fi
+ /usr/bin/resproxyd route-apply-status "$@"
+}
+
+waiting_for_receipt() {
+ local ready=/var/run/resproxy/route-apply-ready announced=
+ if [ -r "$ready" ]; then read -r announced < "$ready" || :; fi
+ [ "$announced" != "$1" ] && [ ! -f "$receipts/$1" ] && [ -S /var/run/resproxy/reload.sock ]
+}
+
+monotonic_seconds() {
+ read -r uptime _ < /proc/uptime
+ printf '%s\n' "${uptime%%.*}"
+}
+
+case "$operation" in
+ status|poll)
+  if [ "$operation" = poll ]; then
+   [ "$#" -eq 1 ] || exit 2
+   # A live daemon signals progress. This shortcut never returns a
+   # terminal receipt or proves ownership of a provisional revision.
+   if waiting_for_receipt "$1"; then
+    if [ -x "$client" ]; then "$client" --wait "$1" || :; fi
+    if waiting_for_receipt "$1"; then
+     printf '{"id":"%s","status":"pending"}\n' "$1"
+     exit 0
+    fi
+   fi
+  fi
+  key="${1:-}"
+  if [ "$#" -eq 0 ]; then
+   revision=$(config_revision) || exit 1
+   key="restore-$revision"
+  fi
+  code=0
+  receipt=$(read_receipt "$@") || code=$?
+  if [ "$#" -eq 1 ] && [ "$code" -ne 0 ]; then exit 1; fi
+  if [ -f "$receipts/$key" ] &&
+    { [ "$code" -ne 0 ] || [ "$(receipt_status "$receipt")" = pending ]; } &&
+    { [ "$#" -eq 1 ] || [ "$(config_revision)" = "$revision" ]; }; then
+   printf '{"id":"%s","status":"failed"}\n' "${1:-}"
+  else
+   [ "$code" -eq 0 ] || exit 1
+   printf '%s\n' "$receipt"
+  fi
+  ;;
+ queue)
+  umask 077
+  mkdir -p "$receipts" || exit 1
+  find "$receipts" -maxdepth 1 -type f -mmin +10 -delete 2>/dev/null || :
+  if [ "$#" -eq 0 ]; then
+   revision=$(config_revision) || exit 1
+   key="restore-$revision"
+   # A procd event and LuCI can request the same rollback together. Give
+   # each committed revision one recovery worker and clear any old failure
+   # before acknowledging a retry.
+   exec 8>"$receipts/$key.lock"
+   if ! flock -n 8; then
+    printf 'queued\n'
+    exit 0
+   fi
+   rm -f "$receipts/$key" || exit 1
+  else
+   key="$1"
+  fi
+  # Start an explicit revision immediately under the same lock as procd.
+  # For an untagged recovery, let the UCI rollback event lead as before.
+  (
+   if [ "$#" -eq 0 ]; then sleep 2; fi
+   deadline=$(($(monotonic_seconds) + 115))
+   failures=0
+   awaiting_ready=0
+   while [ "$(monotonic_seconds)" -lt "$deadline" ]; do
+    if [ "$#" -eq 0 ]; then
+     [ "$(config_revision)" = "$revision" ] || exit 0
+     if receipt=$(read_receipt); then
+      case "$(receipt_status "$receipt")" in
+       applied|disabled|superseded|failed) exit 0;;
+       pending) ;;
+       *) exit 1;;
+      esac
+     fi
+     # A successful init command can also mean a structural restart began.
+     # Wait for its receipt without starting the same restart again.
+     if [ "$awaiting_ready" -eq 1 ]; then sleep 2; continue; fi
+    fi
+    code=0
+    RESPROXY_ROUTE_APPLY_WORKER=1 /etc/init.d/resproxy reload "$@" || code=$?
+    case "$code" in
+     0)
+      [ "$#" -eq 0 ] || exit 0
+      awaiting_ready=1
+      ;;
+     4) ;; # A known procd instance is still starting.
+     5) break;; # The daemon recorded a definitive rejection.
+     *)
+      failures=$((failures + 1))
+      [ "$failures" -lt 2 ] || break
+      ;;
+    esac
+    sleep 2
+   done
+   if [ "$#" -eq 1 ] || [ "$(config_revision)" = "$revision" ]; then
+    : > "$receipts/$key"
+   fi
+   exit 1
+  ) </dev/null >/dev/null 2>&1 &
+  printf 'queued\n'
+  ;;
+ *) exit 2;;
+esac

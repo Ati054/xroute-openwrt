@@ -109,6 +109,8 @@ jobs:
         run: node tools/test-monitor.mjs
       - name: First setup and draft navigation regressions
         run: node tools/test-first-setup.mjs
+      - name: Private connection input regressions
+        run: node tools/test-connection-input.mjs
       - name: Verify text rendering against stock LuCI
         env:
           PLAYWRIGHT_MODULE: /tmp/sbg-ui/node_modules/playwright

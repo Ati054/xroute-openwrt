@@ -22,6 +22,13 @@ func (c *Config) maxRetryTokenAge() time.Duration {
 	return c.handshakeTimeout()
 }
 
+func (c *Config) maxUDPPayloadSize(fallback protocol.ByteCount) protocol.ByteCount {
+	if c.MaxUDPPayloadSize != 0 {
+		return protocol.ByteCount(c.MaxUDPPayloadSize)
+	}
+	return fallback
+}
+
 func validateConfig(config *Config) error {
 	if config == nil {
 		return nil
@@ -44,6 +51,9 @@ func validateConfig(config *Config) error {
 	}
 	if config.InitialPacketSize > protocol.MaxPacketBufferSize {
 		config.InitialPacketSize = protocol.MaxPacketBufferSize
+	}
+	if config.MaxUDPPayloadSize != 0 {
+		config.MaxUDPPayloadSize = min(protocol.MaxPacketBufferSize, max(protocol.MinInitialPacketSize, config.MaxUDPPayloadSize))
 	}
 	// check that all QUIC versions are actually supported
 	for _, v := range config.Versions {
@@ -119,6 +129,9 @@ func populateConfig(config *Config) *Config {
 		maxIncomingStreams = chromeMaxIncomingStreams
 		maxIncomingUniStreams = chromeMaxIncomingUniStreams
 		initialPacketSize = chromeInitialPacketSize
+		if config.MaxUDPPayloadSize != 0 {
+			initialPacketSize = min(initialPacketSize, config.MaxUDPPayloadSize)
+		}
 		// The auto-tuning ceilings must not sit below the starting windows.
 		maxStreamReceiveWindow = max(maxStreamReceiveWindow, initialStreamReceiveWindow)
 		maxConnectionReceiveWindow = max(maxConnectionReceiveWindow, initialConnectionReceiveWindow)
@@ -142,6 +155,7 @@ func populateConfig(config *Config) *Config {
 		OmitMaxDatagramFrameSize:         omitMaxDatagramFrameSize,
 		AssumePeerMaxDatagramFrameSize:   config.AssumePeerMaxDatagramFrameSize,
 		InitialPacketSize:                initialPacketSize,
+		MaxUDPPayloadSize:                config.MaxUDPPayloadSize,
 		DisablePathMTUDiscovery:          config.DisablePathMTUDiscovery,
 		EnableStreamResetPartialDelivery: config.EnableStreamResetPartialDelivery,
 		Allow0RTT:                        config.Allow0RTT,

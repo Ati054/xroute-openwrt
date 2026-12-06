@@ -3,15 +3,22 @@
     "description": "XRoute configuration and status",
     "read": {
       "cgi-io": [
-        "exec"
+        "exec",
+        "download"
       ],
       "uci": [
         "resproxy",
         "dhcp"
       ],
       "file": {
+        "/etc/init.d/https-dns-proxy": [
+          "list"
+        ],
         "/proc/uptime": [
           "read"
+        ],
+        "/sbin/ip -j -d link show": [
+          "exec"
         ],
         "/usr/libexec/sb-gateway-upgrade status": [
           "exec"
@@ -25,7 +32,13 @@
         "/usr/libexec/resproxy-locations": [
           "exec"
         ],
+        "/usr/libexec/resproxy-warp settings": [
+          "exec"
+        ],
         "/usr/libexec/resproxy-log": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-route-test *": [
           "exec"
         ],
         "/usr/libexec/resproxy-rulesets": [
@@ -37,6 +50,9 @@
         "/usr/libexec/resproxy-plugins status": [
           "exec"
         ],
+        "/var/run/resproxy/health-state/graph-monitor.json": [
+          "read"
+        ],
         "/var/run/resproxy/health-state/monitor.json": [
           "read"
         ],
@@ -46,7 +62,13 @@
         "/var/run/resproxy/catalog-summary.json": [
           "read"
         ],
+        "/var/run/resproxy/location-inventory-v2.json": [
+          "read"
+        ],
         "/var/run/resproxy/subscription-status.json": [
+          "read"
+        ],
+        "/var/run/resproxy/subscription-usage.json": [
           "read"
         ],
         "/var/run/resproxy/resources.json": [
@@ -64,6 +86,12 @@
         "/var/run/resproxy/configuration-recovery.json": [
           "read"
         ],
+        "/var/run/resproxy/daemon.pid": [
+          "read"
+        ],
+        "/tmp/run/resproxy/health-state/graph-monitor.json": [
+          "read"
+        ],
         "/tmp/run/resproxy/health-state/monitor.json": [
           "read"
         ],
@@ -73,7 +101,13 @@
         "/tmp/run/resproxy/catalog-summary.json": [
           "read"
         ],
+        "/tmp/run/resproxy/location-inventory-v2.json": [
+          "read"
+        ],
         "/tmp/run/resproxy/subscription-status.json": [
+          "read"
+        ],
+        "/tmp/run/resproxy/subscription-usage.json": [
           "read"
         ],
         "/tmp/run/resproxy/resources.json": [
@@ -85,6 +119,9 @@
         "/tmp/run/resproxy/configuration-recovery.json": [
           "read"
         ],
+        "/tmp/run/resproxy/daemon.pid": [
+          "read"
+        ],
         "/tmp/run/resproxy/dns-interop.json": [
           "read"
         ],
@@ -93,9 +130,16 @@
         ]
       },
       "ubus": {
+        "luci-rpc": [
+          "getDHCPLeases"
+        ],
+        "network.interface": [
+          "dump"
+        ],
         "file": [
           "exec",
-          "read"
+          "read",
+          "stat"
         ],
         "service": [
           "list"
@@ -107,6 +151,21 @@
         "resproxy"
       ],
       "file": {
+        "/usr/libexec/resproxy-backup export": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-backup import *": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-rule-feed *": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-input *": [
+          "exec"
+        ],
+        "/tmp/xroute-input-[a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9]": [
+          "write"
+        ],
         "/usr/libexec/sb-gateway-upgrade inspect": [
           "exec"
         ],
@@ -120,6 +179,69 @@
           "write"
         ],
         "/usr/libexec/resproxy-refresh": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-refresh @manual": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-source-session": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-source-session apply *": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-source-session confirm *": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-source-session rollback *": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-route-session create": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-route-session snapshot *": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-route-session apply *": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-route-session confirm *": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-route-session rollback *": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-route-session restored *": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-overview-reload": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-route-apply status": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-route-apply status *": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-route-apply poll *": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-route-apply queue": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-route-apply queue *": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-warp masque --accept-terms": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-warp wireguard --accept-terms": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-warp masque --accept-terms --route *": [
+          "exec"
+        ],
+        "/usr/libexec/resproxy-warp wireguard --accept-terms --route *": [
           "exec"
         ],
         "/usr/libexec/resproxy-rulesets-refresh": [
@@ -139,11 +261,22 @@
         ],
         "/usr/libexec/sb-gateway-upgrade github-start": [
           "exec"
+        ],
+        "/usr/libexec/sb-gateway-upgrade retry-activation": [
+          "exec"
         ]
       },
       "ubus": {
         "file": [
-          "exec"
+          "exec",
+          "write",
+          "remove"
+        ],
+        "uci": [
+          "apply",
+          "confirm",
+          "rollback",
+          "revert"
         ]
       },
       "cgi-io": [

@@ -256,7 +256,7 @@ func (controller *healthController) probeEmergencyCandidates(now time.Time, poli
 		if wanted == "" || !completed[wanted].OK || completed[wanted].LocalFailure {
 			return false
 		}
-		if err := controller.runtime.Select(policyID, wanted); err != nil {
+		if err := controller.selectNode(policyID, wanted); err != nil {
 			selectErr = err
 			return false
 		}

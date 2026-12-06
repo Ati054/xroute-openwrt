@@ -15,6 +15,7 @@ import (
 	"net/http/httptrace"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,7 +47,7 @@ func newDoHClient(transport *http.Transport) *http.Client {
 	if transport.TLSClientConfig.ClientSessionCache == nil {
 		transport.TLSClientConfig.ClientSessionCache = dnsTLSClientSessions
 	}
-	return &http.Client{Transport: &recoveringTransport{current: transport}, Timeout: 5 * time.Second,
+	return &http.Client{Transport: &recoveringTransport{current: transport}, Timeout: dnsLookupTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("DoH redirect is not allowed") }}
 }
 func (r *recoveringTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -91,6 +92,15 @@ func (r *recoveringTransport) CloseIdleConnections() {
 	transport.CloseIdleConnections()
 }
 
+// Planned retirement of an exact pinned route may close idle connections
+// while old queued/active jobs still need to retry through that same path.
+func (r *recoveringTransport) dropIdleConnections() {
+	r.mu.Lock()
+	transport := r.current
+	r.mu.Unlock()
+	transport.CloseIdleConnections()
+}
+
 type drainingBody struct {
 	io.ReadCloser
 	owner     *recoveringTransport
@@ -111,6 +121,13 @@ func (body *drainingBody) Close() error {
 	return err
 }
 func timeoutError(err error) bool { var n net.Error; return errors.As(err, &n) && n.Timeout() }
+
+func retryDoHPhase(err error, phase int32, reused bool) bool {
+	// The caller has already checked the shared deadline. The transport
+	// retires the stalled connection before returning these errors.
+	return timeoutError(err) && (phase == 1 || phase == 3 && reused)
+}
+
 func retryDoH(err error) bool {
 	var goAway http2.GoAwayError
 	if errors.As(err, &goAway) {
@@ -183,7 +200,7 @@ func exchangeDoH(ctx context.Context, client *http.Client, endpoint string, quer
 		GotFirstResponseByte: func() { phase.Store(4) },
 	}
 	ctx = httptrace.WithClientTrace(ctx, trace)
-	requestCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	requestCtx, cancel := context.WithTimeout(ctx, dnsLookupTimeout)
 	defer cancel()
 	// Do not mutate a client shared with other requests or permit redirects to
 	// escape the configured resolver. Both attempts share one overall deadline.
@@ -200,6 +217,7 @@ func exchangeDoH(ctx context.Context, client *http.Client, endpoint string, quer
 		request.Header.Set("Content-Type", "application/dns-message")
 		request.Header.Set("Accept", "application/dns-message")
 		attempts++
+		phase.Store(0)
 		reused.Store(false)
 		response, err := bounded.Do(request)
 		var body []byte
@@ -216,12 +234,22 @@ func exchangeDoH(ctx context.Context, client *http.Client, endpoint string, quer
 			_ = response.Body.Close()
 		}
 		if err == nil {
+			if raw := response.Header.Get("Age"); raw != "" {
+				first, _, _ := strings.Cut(raw, ",")
+				first = strings.TrimSpace(first)
+				seconds, parseErr := strconv.ParseUint(first, 10, 32)
+				if seconds != 0 && (parseErr == nil || errors.Is(parseErr, strconv.ErrRange) && strings.Trim(first, "0123456789") == "") {
+					responseTTLs(body, uint32(seconds))
+				}
+			}
 			return body, nil
 		}
 		if requestCtx.Err() != nil {
 			return nil, requestCtx.Err()
 		}
-		if attempt != 0 || !repeatableDNSQuery(query) || !retryDoH(err) {
+		_, canRetire := bounded.Transport.(*recoveringTransport)
+		retry := retryDoH(err) || canRetire && retryDoHPhase(err, phase.Load(), reused.Load())
+		if attempt != 0 || !repeatableDNSQuery(query) || !retry {
 			return nil, err
 		}
 	}
@@ -294,7 +322,7 @@ func equalDNSNames(a, b dnsmessage.Name) bool {
 	return true
 }
 
-func (s *server) publishGeneration(policies []Policy) error {
+func (s *server) publishGeneration(policies []Policy, resolvers resolverSet) error {
 	if s.config.GenerationPath == "" {
 		return nil
 	}
@@ -306,9 +334,11 @@ func (s *server) publishGeneration(policies []Policy) error {
 	body, err := json.Marshal(struct {
 		Started                            string
 		Proxy, Direct, Mode, DefaultPolicy string
+		ProxyRevision, WANRevision         string
 		Ports                              map[string]int
 		Policies                           []Policy
-	}{s.generationStarted, s.config.ProxyURL, s.config.DirectURL, s.config.Mode, s.config.DefaultPolicy, s.config.PolicyProxyPorts, policies})
+	}{s.generationStarted, resolvers.proxyURL, resolvers.directURL, s.config.Mode, s.config.DefaultPolicy,
+		resolvers.proxyRevision, resolvers.wanRevision, s.config.PolicyProxyPorts, policies})
 	if err != nil {
 		return err
 	}

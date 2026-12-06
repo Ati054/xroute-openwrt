@@ -1,0 +1,38 @@
+# Both private editors hold the route-sessions lock when using this file.
+# rpcd permits only one rollback-capable UCI transaction at a time.
+rollback_timeout=150
+
+uptime_seconds() {
+	local uptime
+	read -r uptime _ < /proc/uptime || return 1
+	printf '%s\n' "${uptime%%.*}"
+}
+
+remember_provisional() {
+	local now target
+	now=$(uptime_seconds) || return 1
+	target=$sessions/provisional
+	printf '%s\n' "$1" "$2" "$((now + rollback_timeout + 1))" > "$target.tmp" &&
+		mv -f "$target.tmp" "$target"
+}
+
+foreign_provisional() {
+	local owner hash until now
+	[ -f "$sessions/provisional" ] || return 1
+	{ read -r owner && read -r hash && read -r until; } < "$sessions/provisional" || return 0
+	[ "$owner" != "$1" ] && [ "$hash" = "$2" ] || return 1
+	now=$(uptime_seconds) || return 0
+	[ "$until" -gt "$now" ]
+}
+
+forget_provisional() {
+	local owner
+	[ -f "$sessions/provisional" ] || return 0
+	read -r owner < "$sessions/provisional" || return 0
+	if [ "$owner" = "$1" ]; then rm -f "$sessions/provisional"; fi
+}
+session_missing() {
+	local code=0
+	ubus -S call session get "$1" >/dev/null 2>&1 || code=$?
+	[ "$code" -eq 4 ] # UBUS_STATUS_NOT_FOUND
+}

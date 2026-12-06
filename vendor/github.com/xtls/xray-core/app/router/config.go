@@ -11,16 +11,24 @@ import (
 )
 
 type Rule struct {
-	Tag       string
-	RuleTag   string
-	Balancer  *Balancer
-	Condition Condition
-	Webhook   *WebhookNotifier
+	Tag               string
+	RuleTag           string
+	Balancer          *Balancer
+	FallbackBalancers []*Balancer
+	Condition         Condition
+	Webhook           *WebhookNotifier
 }
 
 func (r *Rule) GetTag() (string, error) {
 	if r.Balancer != nil {
-		return r.Balancer.PickOutbound()
+		tag, err := r.Balancer.PickOutbound()
+		for _, balancer := range r.FallbackBalancers {
+			if err != nil || tag != "block" {
+				break
+			}
+			tag, err = balancer.PickOutbound()
+		}
+		return tag, err
 	}
 	return r.Tag, nil
 }

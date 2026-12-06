@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -26,8 +27,14 @@ func TestDownloadedCategoriesStayWithinSelectedScope(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(matches, []string{"domain:fresh.example"}) {
 		t.Fatal(matches, err)
 	}
+	offline, err := Expressions([]string{"cn-all"}, Snapshot{})
+	if err != nil || !slices.Contains(offline, "domain:taobao.com") {
+		t.Fatal("Chinese aggregate lost its offline marketplace card", offline, err)
+	}
+	want := append(offline, "domain:bank.example", "domain:fresh.example")
+	slices.Sort(want)
 	matches, err = Expressions([]string{"cn-all"}, snap)
-	if err != nil || !reflect.DeepEqual(matches, []string{"domain:bank.example", "domain:cn", "domain:fresh.example", "domain:xn--fiqs8s", "domain:xn--fiqz9s"}) {
+	if err != nil || !slices.Equal(matches, want) {
 		t.Fatal(matches, err)
 	}
 }
@@ -48,8 +55,22 @@ func TestCountryAggregatesIncludeTheirZonesWithoutExpandingIndividualCards(t *te
 	} {
 		t.Run(tc.card, func(t *testing.T) {
 			got, err := Expressions([]string{tc.card}, snapshot)
-			if err != nil || !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("scope mismatch: %v, error %v", got, err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.card == "cn-all" {
+				// This aggregate also includes the offline marketplace and
+				// communications seeds. Keep country boundaries explicit.
+				for _, want := range tc.want {
+					if !slices.Contains(got, want) {
+						t.Fatalf("country scope omitted %q: %v", want, got)
+					}
+				}
+				if slices.Contains(got, "domain:bank.example") || slices.Contains(got, "domain:ir") {
+					t.Fatalf("Chinese aggregate captured Iranian domains: %v", got)
+				}
+			} else if !slices.Equal(got, tc.want) {
+				t.Fatalf("scope mismatch: %v", got)
 			}
 			component, err := PackExpressions(tc.card, Snapshot{})
 			if err != nil {

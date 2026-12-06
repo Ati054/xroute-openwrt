@@ -24,11 +24,12 @@ type Router struct {
 	balancers      atomic.Pointer[map[string]*Balancer]
 	dns            dns.Client
 
-	ctx        context.Context
-	ohm        outbound.Manager
-	dispatcher routing.Dispatcher
-	mu         sync.Mutex
-	overrideMu sync.RWMutex
+	ctx              context.Context
+	ohm              outbound.Manager
+	dispatcher       routing.Dispatcher
+	mu               sync.Mutex
+	overrideMu       sync.RWMutex
+	overrideSequence uint64 // guarded by overrideMu; never reused within this core
 }
 
 // Route is an implementation of routing.Route.
@@ -71,7 +72,15 @@ func (r *Router) PickRoute(ctx routing.Context) (routing.Route, error) {
 	if err != nil {
 		return nil, err
 	}
-	tag, err := rule.GetTag()
+	var tag string
+	if len(rule.FallbackBalancers) == 0 {
+		tag, err = rule.GetTag()
+	} else {
+		// Read the ordered exits while selector mutations are excluded.
+		r.overrideMu.RLock()
+		tag, err = rule.GetTag()
+		r.overrideMu.RUnlock()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -165,19 +174,33 @@ func (r *Router) ReloadRulesContext(ctx context.Context, config *Config, shouldA
 			return errors.New("duplicate ruleTag ", rr.RuleTag)
 		}
 		existTags[rr.RuleTag] = true
+		btag := rule.GetBalancingTag()
+		if btag != "" {
+			rr.Balancer = newBalancers[btag]
+			if rr.Balancer == nil {
+				return errors.New("balancer ", btag, " not found")
+			}
+		}
+		if fallback := rule.GetFallbackBalancingTag(); len(fallback) != 0 {
+			if rr.Balancer == nil {
+				return errors.New("invalid routing balancer fallback chain")
+			}
+			seen := map[string]bool{btag: true}
+			for _, tag := range fallback {
+				next := newBalancers[tag]
+				if next == nil || seen[tag] {
+					return errors.New("unknown or duplicate routing fallback balancer")
+				}
+				seen[tag] = true
+				rr.FallbackBalancers = append(rr.FallbackBalancers, next)
+			}
+		}
 		if wh := rule.GetWebhook(); wh != nil {
 			notifier, err := NewWebhookNotifier(wh)
 			if err != nil {
 				return err
 			}
 			rr.Webhook = notifier
-		}
-		if btag := rule.GetBalancingTag(); len(btag) > 0 {
-			brule, found := newBalancers[btag]
-			if !found {
-				return errors.New("balancer ", btag, " not found")
-			}
-			rr.Balancer = brule
 		}
 		newRules = append(newRules, rr)
 	}
@@ -190,9 +213,28 @@ func (r *Router) ReloadRulesContext(ctx context.Context, config *Config, shouldA
 		r.overrideMu.Unlock()
 		return err
 	}
+	var changed uint64
+	for tag := range newBalancers {
+		if previous, found := oldBalancers[tag]; found {
+			if previous.revision == 0 {
+				r.overrideMu.Unlock()
+				return errors.New("selector revision missing")
+			}
+		} else {
+			changed++
+		}
+	}
+	if changed > ^uint64(0)-r.overrideSequence {
+		r.overrideMu.Unlock()
+		return errors.New("selector revision exhausted")
+	}
 	for tag, balancer := range newBalancers {
 		if previous, found := oldBalancers[tag]; found {
 			balancer.override.Put(previous.override.Get())
+			balancer.revision = previous.revision
+		} else {
+			r.overrideSequence++
+			balancer.revision = r.overrideSequence
 		}
 	}
 	r.balancers.Store(&newBalancers)

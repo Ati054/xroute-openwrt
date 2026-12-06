@@ -1,4 +1,4 @@
-// Package releaseupdate fetches this project's published GitHub APK releases.
+// Package releaseupdate fetches this project's signed package releases.
 package releaseupdate
 
 import (
@@ -26,7 +26,12 @@ import (
 const Repository = "Ati054/xroute-openwrt"
 const Root = "/var/run/sb-gateway-upgrade"
 const Candidate = "/tmp/sb-gateway-upgrade.apk"
-const maxAPK int64 = 64 << 20
+const ipkCandidate = Root + "/candidate.ipk"
+const maxPackage int64 = 64 << 20
+
+// The SDK pins the release channel at build time. An optional package manager
+// installed by the user must not redirect an existing installation.
+var packageFormat = "apk"
 
 var versionPattern = regexp.MustCompile(`^[0-9][A-Za-z0-9._+~-]{0,79}$`)
 var tagPattern = regexp.MustCompile(`^v[0-9][A-Za-z0-9._-]{0,79}$`)
@@ -50,6 +55,7 @@ type Choice struct {
 	URL       string    `json:"url"`
 	Asset     Asset     `json:"asset"`
 	Available bool      `json:"available"`
+	Notes     string    `json:"notes,omitempty"`
 	CheckedAt time.Time `json:"checked_at"`
 }
 type githubAsset struct {
@@ -60,6 +66,7 @@ type githubAsset struct {
 }
 type githubRelease struct {
 	Tag         string        `json:"tag_name"`
+	Body        string        `json:"body"`
 	Draft       bool          `json:"draft"`
 	Prerelease  bool          `json:"prerelease"`
 	PublishedAt time.Time     `json:"published_at"`
@@ -74,19 +81,39 @@ type Source struct {
 	SigningKey ed25519.PublicKey
 	Client     *http.Client
 	Compare    func(context.Context, string, string) (bool, error)
+	format     string
 }
 
 func NewSource() *Source {
 	t := &http.Transport{Proxy: http.ProxyFromEnvironment, MaxIdleConns: 2, MaxIdleConnsPerHost: 2, IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: 30 * time.Second, TLSHandshakeTimeout: 15 * time.Second, DisableCompression: true, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
-	return &Source{SigningKey: signingPublicKey(), Client: &http.Client{Transport: t, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+	return &Source{SigningKey: signingPublicKey(), format: packageFormat, Client: &http.Client{Transport: t, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) >= 5 || !safeURL(r.URL) {
 			return errors.New("GitHub download redirect rejected")
 		}
 		return nil
 	}}, Compare: func(ctx context.Context, next, current string) (bool, error) {
+		if packageFormat == "ipk" {
+			err := exec.CommandContext(ctx, "opkg", "compare-versions", next, ">>", current).Run()
+			var exit *exec.ExitError
+			if errors.As(err, &exit) && exit.ExitCode() == 1 {
+				return false, nil
+			}
+			return err == nil, err
+		}
 		b, e := exec.CommandContext(ctx, "apk", "version", "-t", next, current).Output()
 		return strings.TrimSpace(string(b)) == ">", e
 	}}
+}
+
+func (s *Source) packageExtension() string {
+	if s.format == "ipk" {
+		return ".ipk"
+	}
+	return ".apk"
+}
+
+func (s *Source) assetName(version, arch string) string {
+	return "xroute-openwrt-" + version + "-" + arch + s.packageExtension()
 }
 func safeURL(u *url.URL) bool {
 	if u == nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Fragment != "" {
@@ -160,11 +187,15 @@ func supportedArchitecture(arch string) bool {
 }
 
 func (s *Source) Check(ctx context.Context, installed Installed) (Choice, error) {
+	manifestName, label := "release.json", "APK"
+	if s.format == "ipk" {
+		manifestName, label = "release-24.10.json", "IPK"
+	}
 	if (installed.Name != "xroute-openwrt" && installed.Name != "sb-gateway-openwrt") || !versionPattern.MatchString(installed.Version) {
 		return Choice{}, errors.New("Installed package metadata unavailable")
 	}
 	if !supportedArchitecture(installed.Arch) {
-		return Choice{}, errors.New("No GitHub APK for this architecture")
+		return Choice{}, fmt.Errorf("No GitHub %s for this architecture", label)
 	}
 	var releases []githubRelease
 	if e := s.readJSON(ctx, "https://api.github.com/repos/"+Repository+"/releases?per_page=20", 1<<20, &releases); e != nil {
@@ -178,10 +209,10 @@ func (s *Source) Check(ctx context.Context, installed Installed) (Choice, error)
 		var metadata, signature *githubAsset
 		for i := range release.Assets {
 			a := &release.Assets[i]
-			if a.Name == "release.json" && a.State == "uploaded" && a.Size > 0 && a.Size <= 16384 && a.URL == assetURL(release.Tag, a.Name) {
+			if a.Name == manifestName && a.State == "uploaded" && a.Size > 0 && a.Size <= 16384 && a.URL == assetURL(release.Tag, a.Name) {
 				metadata = a
 			}
-			if a.Name == "release.json.sig" && a.State == "uploaded" && a.Size > 0 && a.Size <= 256 && a.URL == assetURL(release.Tag, a.Name) {
+			if a.Name == manifestName+".sig" && a.State == "uploaded" && a.Size > 0 && a.Size <= 256 && a.URL == assetURL(release.Tag, a.Name) {
 				signature = a
 			}
 		}
@@ -192,7 +223,7 @@ func (s *Source) Check(ctx context.Context, installed Installed) (Choice, error)
 			// Releases predating signing cannot be offered for installation.
 			// An already installed or older unsigned release is simply history.
 			taggedVersion := strings.TrimPrefix(release.Tag, "v")
-			if versionPattern.MatchString(taggedVersion) {
+			if s.format != "ipk" && versionPattern.MatchString(taggedVersion) {
 				newer, err := s.Compare(ctx, taggedVersion, installed.Version)
 				if err != nil {
 					return Choice{}, errors.New("Cannot compare package versions")
@@ -230,9 +261,8 @@ func (s *Source) Check(ctx context.Context, installed Installed) (Choice, error)
 			if asset.Arch != installed.Arch {
 				continue
 			}
-			expected := "xroute-openwrt-" + manifest.Version + "-" + installed.Arch + ".apk"
-			if asset.Name != expected || asset.Size <= 0 || asset.Size > maxAPK || !shaPattern.MatchString(asset.SHA256) {
-				return Choice{}, errors.New("Invalid release APK metadata")
+			if asset.Name != s.assetName(manifest.Version, installed.Arch) || asset.Size <= 0 || asset.Size > maxPackage || !shaPattern.MatchString(asset.SHA256) {
+				return Choice{}, fmt.Errorf("Invalid release %s metadata", label)
 			}
 			found := false
 			for _, published := range release.Assets {
@@ -241,9 +271,14 @@ func (s *Source) Check(ctx context.Context, installed Installed) (Choice, error)
 				}
 			}
 			if !found {
-				return Choice{}, errors.New("Release APK is missing or incomplete")
+				return Choice{}, fmt.Errorf("Release %s is missing or incomplete", label)
 			}
-			return Choice{Version: manifest.Version, Tag: release.Tag, URL: assetURL(release.Tag, asset.Name), Asset: asset, Available: newer, CheckedAt: time.Now().UTC()}, nil
+			notes := []rune(strings.TrimSpace(release.Body))
+			if len(notes) > 1600 {
+				notes = append(notes[:1600], '…')
+			}
+			return Choice{Version: manifest.Version, Tag: release.Tag, URL: assetURL(release.Tag, asset.Name), Asset: asset,
+				Available: newer, Notes: string(notes), CheckedAt: time.Now().UTC()}, nil
 
 		}
 	}
@@ -251,7 +286,7 @@ func (s *Source) Check(ctx context.Context, installed Installed) (Choice, error)
 }
 func (s *Source) Download(ctx context.Context, choice Choice, destination string) error {
 	a := choice.Asset
-	if !choice.Available || !versionPattern.MatchString(choice.Version) || !tagPattern.MatchString(choice.Tag) || !supportedArchitecture(a.Arch) || a.Name != "xroute-openwrt-"+choice.Version+"-"+a.Arch+".apk" || choice.URL != assetURL(choice.Tag, a.Name) || a.Size <= 0 || a.Size > maxAPK || !shaPattern.MatchString(a.SHA256) {
+	if !choice.Available || !versionPattern.MatchString(choice.Version) || !tagPattern.MatchString(choice.Tag) || !supportedArchitecture(a.Arch) || a.Name != s.assetName(choice.Version, a.Arch) || choice.URL != assetURL(choice.Tag, a.Name) || a.Size <= 0 || a.Size > maxPackage || !shaPattern.MatchString(a.SHA256) {
 		return errors.New("Update metadata is invalid; check for updates again")
 	}
 	response, e := s.get(ctx, choice.URL)
@@ -260,11 +295,11 @@ func (s *Source) Download(ctx context.Context, choice Choice, destination string
 	}
 	defer response.Body.Close()
 	if response.ContentLength >= 0 && response.ContentLength != a.Size {
-		return errors.New("APK size differs from the release manifest")
+		return errors.New("Package size differs from the release manifest")
 	}
-	file, e := os.CreateTemp(filepath.Dir(destination), ".sb-gateway-download-*.apk")
+	file, e := os.CreateTemp(filepath.Dir(destination), ".sb-gateway-download-*"+s.packageExtension())
 	if e != nil {
-		return errors.New("Cannot create APK in temporary storage")
+		return errors.New("Cannot create package in temporary storage")
 	}
 	defer os.Remove(file.Name())
 	defer file.Close()
@@ -274,10 +309,10 @@ func (s *Source) Download(ctx context.Context, choice Choice, destination string
 	hash := sha256.New()
 	n, e := io.Copy(io.MultiWriter(file, hash), io.LimitReader(response.Body, a.Size+1))
 	if e != nil {
-		return errors.New("APK download interrupted; try again")
+		return errors.New("Package download interrupted; try again")
 	}
 	if n != a.Size || hex.EncodeToString(hash.Sum(nil)) != a.SHA256 {
-		return errors.New("APK checksum or size verification failed")
+		return errors.New("Package checksum or size verification failed")
 	}
 	if e = file.Close(); e != nil {
 		return e
@@ -285,8 +320,34 @@ func (s *Source) Download(ctx context.Context, choice Choice, destination string
 	return os.Rename(file.Name(), destination)
 }
 func ReadInstalled(ctx context.Context) (Installed, error) {
+	if packageFormat == "ipk" {
+		body, err := exec.CommandContext(ctx, "opkg", "status", "xroute-openwrt").Output()
+		if err != nil {
+			return Installed{}, err
+		}
+		return parseOpkgStatus(string(body))
+	}
 	installed, err := apkmeta.ReadInstalled(ctx, nil)
 	return Installed{Name: installed.Name, Version: installed.Version, Arch: installed.Arch}, err
+}
+
+func parseOpkgStatus(body string) (Installed, error) {
+	fields := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(body), "\n") {
+		key, value, ok := strings.Cut(line, ": ")
+		switch key {
+		case "Package", "Version", "Architecture", "Status":
+			if _, duplicate := fields[key]; !ok || duplicate {
+				return Installed{}, errors.New("Ambiguous installed IPK metadata")
+			}
+			fields[key] = value
+		}
+	}
+	status := strings.Fields(fields["Status"])
+	if fields["Package"] != "xroute-openwrt" || !versionPattern.MatchString(fields["Version"]) || !supportedArchitecture(fields["Architecture"]) || len(status) != 3 || status[2] != "installed" {
+		return Installed{}, errors.New("Installed IPK metadata unavailable")
+	}
+	return Installed{Name: fields["Package"], Version: fields["Version"], Arch: fields["Architecture"]}, nil
 }
 func Save(root string, choice Choice) error {
 	if e := os.MkdirAll(root, 0700); e != nil {
@@ -375,9 +436,13 @@ func DownloadWorker(ctx context.Context) error {
 	fmt.Sscanf(fields[3], "%d", &free)
 	needed := (choice.Asset.Size+1023)/1024 + 32768
 	if available < needed || free < needed {
-		return errors.New("Not enough RAM for APK download; free temporary storage and retry")
+		return errors.New("Not enough RAM for package download; free temporary storage and retry")
 	}
-	if e = s.Download(ctx, choice, Candidate); e != nil {
+	destination := Candidate
+	if s.format == "ipk" {
+		destination = ipkCandidate
+	}
+	if e = s.Download(ctx, choice, destination); e != nil {
 		return e
 	}
 	return os.WriteFile(filepath.Join(Root, "github-sha256"), []byte(choice.Asset.SHA256+"\n"), 0600)

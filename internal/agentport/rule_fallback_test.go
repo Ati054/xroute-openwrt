@@ -4,15 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/Ati054/xroute-openwrt/internal/xray"
 	"testing"
 	"time"
+
+	"github.com/Ati054/xroute-openwrt/internal/dnsroute"
+	"github.com/Ati054/xroute-openwrt/internal/xray"
 )
 
 func TestRuleFallbackRuntimeOutageRecoveryAndLostAcknowledgement(t *testing.T) {
 	main, aux := "resproxy-main", xray.WANFallbackTag("main")
 	for _, lost := range []bool{false, true} {
 		rt := newXraySelectorRuntime(Options{})
+		routes := dnsroute.New([]string{main, aux})
+		core := dnsroute.Core{PID: 42, StartTicks: "10"}
+		routes.SetCore(core)
+		rt.routePublisher = routes.Publisher(core)
+		rt.routePublisher(main, "block")
 		rt.pool = healthPool{Policies: map[string][]string{main: {"node"}}, HealthPolicies: map[string]healthPolicyContract{main: {WANFallbackSelector: aux}}}
 		selected := map[string]string{main: "block", aux: "block"}
 		rt.command = func(_ context.Context, _ time.Duration, _ string, args ...string) ([]byte, error) {
@@ -26,16 +33,16 @@ func TestRuleFallbackRuntimeOutageRecoveryAndLostAcknowledgement(t *testing.T) {
 			return selectorInfo(selected[args[len(args)-1]]), nil
 		}
 		active, err := rt.ReconcileRuleFallback(main, false)
-		if err != nil || active || selected[aux] != "block" {
+		if err != nil || active || selected[aux] != "block" || routes.WANFallbackActive("main") {
 			t.Fatalf("startup authorized WAN: %v %v", active, err)
 		}
 		active, err = rt.ReconcileRuleFallback(main, true)
-		if err != nil || !active || selected[main] != "block" || selected[aux] != "direct-wan" {
+		if err != nil || !active || selected[main] != "block" || selected[aux] != "direct-wan" || !routes.WANFallbackActive("main") {
 			t.Fatalf("outage: %v %v %v", active, err, selected)
 		}
 		selected[main] = "confirmed-proxy-leaf"
 		active, err = rt.ReconcileRuleFallback(main, true)
-		if err != nil || active || selected[aux] != selected[main] {
+		if err != nil || active || selected[aux] != selected[main] || routes.WANFallbackActive("main") {
 			t.Fatalf("recovery: %v %v %v", active, err, selected)
 		}
 	}

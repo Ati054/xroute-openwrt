@@ -1,25 +1,126 @@
 #!/bin/sh
-# Only this package is updated from a verified user-uploaded APK.
-# Staging, status and the compact-install recovery snapshot live in RAM.
+# Only this package is updated. Staging and status live in RAM.
 set -eu
 
 pkg=xroute-openwrt
 legacy_pkg=sb-gateway-openwrt
+state=/var/run/sb-gateway-upgrade
+package_format=$(cat /usr/libexec/resproxy/package-format 2>/dev/null || echo apk)
 candidate=/tmp/sb-gateway-upgrade.apk
 staged=/tmp/.sb-gateway-verified.apk
+if [ "$package_format" = ipk ]; then
+ candidate=$state/candidate.ipk
+ staged=$state/verified.ipk
+fi
 runner=/tmp/.sb-gateway-upgrade-runner
-state=/var/run/sb-gateway-upgrade
 phase=$state/phase
 busy=$state/busy
 remote_phase=$state/remote-phase
 legacy=/etc/sb-gateway-upgrade
 guard=/etc/init.d/sb-gateway-upgrade-guard
+dependency_cache=
 
 die() { echo "$*" >&2; exit 1; }
 note() { logger -t sb-gateway-upgrade "$*" 2>/dev/null || :; }
 write_phase() { printf '%s\n' "$1" > "$phase"; note "$1"; }
+worker_start_time() {
+ local stat
+ read -r stat 2>/dev/null < "/proc/$1/stat" || return 1
+ # Strip the parenthesized command name, which can contain spaces or ')'.
+ set -- ${stat##*) }
+ [ "$#" -ge 20 ] || return 1
+ case "$1" in Z|X|x) return 1;; esac
+ printf '%s\n' "${20}"
+}
+
+worker_alive() {
+ local pid= started=
+ [ -s "$state/worker.pid" ] || return 1
+ read -r pid 2>/dev/null < "$state/worker.pid" || return 1
+ case "$pid" in ''|*[!0-9]*) return 1;; esac
+ [ "$pid" -gt 1 ] && kill -0 "$pid" 2>/dev/null || return 1
+ # A copied worker from an earlier package may still have a PID-only record.
+ [ -s "$busy" ] || return 0
+ read -r started 2>/dev/null < "$state/worker.start" && [ -n "$started" ] &&
+  [ "$(worker_start_time "$pid")" = "$started" ]
+}
+
+claim_update() {
+ umask 077
+ mkdir -p "$state"; chmod 700 "$state"
+ exec 9>"$state/reaper.lock"
+ flock -n 9 || die "Another update is in progress"
+ update_transition_held=yes
+ reap_dead_worker_locked
+ [ ! -e "$busy" ] || die "Another update is in progress"
+ # Link a complete marker so a dead launcher is recognizable even before
+ # worker.pid exists. Older copied workers create an empty marker.
+ rm -f "$busy.next"
+ printf 'tracked\n' > "$busy.next"
+ ln "$busy.next" "$busy" 2>/dev/null || die "Another update is in progress"
+ rm -f "$busy.next" "$state/worker.pid" "$state/worker.pid.next" "$state/worker.start"
+}
+
+register_worker() {
+ local started
+ # The launcher passes the locked descriptor to the detached shell. Keep
+ # it only through registration so the worker's later children don't hold it.
+ [ "/proc/$$/fd/9" -ef "$state/reaper.lock" ] && flock -n 9 || die "No reserved update worker"
+ [ -s "$busy" ] || die "No reserved update worker"
+ started=$(worker_start_time "$$") || die "Cannot identify the update worker"
+ printf '%s\n' "$started" > "$state/worker.start"
+ # rc.common and older copied helpers expect a single numeric PID.
+ printf '%s\n' "$$" > "$state/worker.pid.next"
+ mv -f "$state/worker.pid.next" "$state/worker.pid"
+ update_transition_held=no
+ exec 9>&-
+}
+
+clear_worker_state() {
+ rm -f "$state/worker.pid" "$state/worker.pid.next" "$state/worker.start" "$busy.next" "$busy"
+}
+
+reap_dead_worker_locked() {
+ # Recheck the current transaction under the same lock as start and cleanup.
+ # An old empty marker with no PID is ambiguous during legacy worker cleanup.
+ [ -f "$busy" ] || return 0
+ local legacy_identity=
+ if [ ! -s "$busy" ]; then
+  legacy_identity=$(cat "$state/worker.pid" 2>/dev/null) || return 0
+  [ -n "$legacy_identity" ] || return 0
+ fi
+ worker_alive && return 0
+ [ -z "$legacy_identity" ] || [ "$(cat "$state/worker.pid" 2>/dev/null || :)" = "$legacy_identity" ] || return 0
+ local cache
+ for cache in "$state"/dependencies.*; do
+  [ -d "$cache" ] && [ ! -L "$cache" ] && rm -rf "$cache"
+ done
+ echo 'Update worker stopped; retry the update' > "$state/remote.log"
+ echo failed > "$remote_phase"; write_phase failed
+ clear_worker_state
+}
+
+release_lock() {
+ if [ "${update_transition_held:-no}" != yes ]; then
+  exec 9>"$state/reaper.lock"
+  flock -x 9
+ fi
+ clear_worker_state
+ update_transition_held=no
+ exec 9>&-
+}
 
 installed_field() {
+	if [ "$package_format" = ipk ]; then
+		case "$1" in name) field=Package;; version) field=Version;; arch) field=Architecture;; *) return 1;; esac
+		opkg status xroute-openwrt | awk -v key="$field:" '
+			$1 == "Package:" && $2 == "xroute-openwrt" { ours=1 }
+			$1 == "Status:" && NF == 4 && $4 == "installed" { installed=1 }
+			$1 == key { value=$2; count++ }
+			END { if (ours && installed && count == 1 && value != "") print value; else exit 1 }
+		'
+		return
+	fi
 	for installed_query in xroute-openwrt sb-gateway-openwrt; do
 		installed_meta=$(apk query --fields name,version,arch --format json --installed "$installed_query" 2>/dev/null) || continue
 		installed_name=$(printf '%s\n' "$installed_meta" | jsonfilter -e '@[0].name')
@@ -33,7 +134,8 @@ installed_field() {
 # Relax the old local-APK checksum pin only in the same transaction that
 # replaces it. PROVIDES keeps old dependency/world entries valid afterwards.
 apk_transaction() {
-	if [ "$migration" = yes ]; then apk add "$@" "$legacy_pkg"
+	if [ "$migration" = yes ]; then set -- "$@" "$legacy_pkg"; fi
+	if [ -n "${dependency_cache:-}" ]; then apk --cache-dir "$dependency_cache" add "$@"
 	else apk add "$@"; fi
 }
 
@@ -69,96 +171,13 @@ check_archive() {
 	[ "$archive_arch" = "$(installed_field arch)" ] || die "APK architecture differs from installed package"
 }
 
-# Only an upper-layer executable or a writable ext4 root can release space.
-# Removing a SquashFS lower file creates a whiteout and releases no flash.
-reclaimable_binary_kib() {
- [ -f /usr/bin/resproxyd ] && [ ! -L /usr/bin/resproxyd ] || { echo 0; return; }
- if [ -f /overlay/upper/usr/bin/resproxyd ] && [ ! -L /overlay/upper/usr/bin/resproxyd ]; then
-  cmp -s /usr/bin/resproxyd /overlay/upper/usr/bin/resproxyd || { echo 0; return; }
- elif ! awk '$2 == "/" && $3 == "ext4" && $4 ~ /(^|,)rw(,|$)/ { found=1 } END { exit !found }' /proc/mounts; then
-  echo 0; return
- fi
- du -k /usr/bin/resproxyd | awk '{print $1}'
-}
-
-# Only anonymous resident pages of the two package-owned processes can be
-# credited before their planned stop. Shared executable pages are not counted.
-reclaimable_service_ram_kib() {
- pids=$(cat /var/run/resproxy/daemon.pid /var/run/resproxy/xray-ready 2>/dev/null | sort -u || :)
- total=0
- for pid in $pids; do
-  case "$pid" in ''|*[!0-9]*) continue;; esac
-  [ "$pid" -gt 1 ] || continue
-  exe=$(readlink "/proc/$pid/exe" 2>/dev/null || :)
-  [ "$exe" = /usr/bin/resproxyd ] || continue
-  anon=$(awk '/^RssAnon:/ {print $2}' "/proc/$pid/status" 2>/dev/null || :)
-  case "$anon" in ''|*[!0-9]*) continue;; esac
-  total=$((total + anon))
- done
- printf '%s\n' "$total"
-}
-
-check_compact_ram() {
- # The full previous payload is retained, including its helper/UI/config.
- # Use exact tar input sizes instead of apk's rounded human size.
- apk info -L "$pkg" 2>/dev/null | sed '1d;/^$/d' > "$state/previous-files"
- grep -qx 'usr/bin/resproxyd' "$state/previous-files" || die "Installed package does not own resproxyd"
- awk '/^\// || /(^|\/)\.\.(\/|$)/ { bad=1 } END { exit bad }' "$state/previous-files" || die "Unsafe installed package file list"
- : > "$state/previous-sizes"
- while IFS= read -r file; do
-  [ -e "/$file" ] || [ -L "/$file" ] || continue
-  [ ! -d "/$file" ] || die "Unexpected directory in installed package file list"
-  if [ -L "/$file" ]; then echo 1024 >> "$state/previous-sizes"
-  else wc -c < "/$file" >> "$state/previous-sizes" || die "Cannot size previous package file"; fi
- done < "$state/previous-files"
- previous_kib=$(awk '{n+=$1+1024} END {printf "%.0f", (n+1023)/1024}' "$state/previous-sizes")
- rm -f "$state/previous-sizes"
- ram_kib=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
- tmp_kib=$(df -Pk /tmp | awk 'NR == 2 { print $4 }')
- printf '%s:%s:%s' "$previous_kib" "$ram_kib" "$tmp_kib" | grep -Eq '^[0-9]+:[0-9]+:[0-9]+$' || die "Cannot check compact update RAM"
- # Inspection never stops the service. The install worker checks actual RAM
- # again after both old processes exit, before snapshotting or unlinking.
- if [ "${1:-}" = planned-stop ]; then
-  ram_kib=$((ram_kib + $(reclaimable_service_ram_kib)))
- fi
- [ "$ram_kib" -ge "$((previous_kib + 32768))" ] && [ "$tmp_kib" -ge "$((previous_kib + 8192))" ] || die "Not enough RAM for compact update recovery snapshot"
-}
-
-prepare_compact() {
- write_phase preparing
- compact_stopped=yes
- old_pids="$(cat /var/run/resproxy/daemon.pid /var/run/resproxy/xray-ready 2>/dev/null || :)"
- /etc/init.d/resproxy stop_for_update || die "Cannot stop service for compact update"
- # Unlink releases executable blocks only after both old processes exit.
- waits=0
- while :; do
-  alive=no
-  for pid in $old_pids; do
-   case "$pid" in ''|*[!0-9]*) continue;; esac
-   if [ "$pid" -gt 1 ] && kill -0 "$pid" 2>/dev/null; then alive=yes; fi
-  done
-  [ "$alive" = yes ] || break
-  [ "$waits" -lt 40 ] || die "Old proxy processes did not stop; executable retained"
-  waits=$((waits + 1)); sleep 1
- done
- check_compact_ram
- tar -C / -cf "$state/previous-payload.tar" -T "$state/previous-files"
- tar -tf "$state/previous-payload.tar" >/dev/null || die "Cannot verify recovery snapshot"
- sha256sum "$state/previous-payload.tar" > "$state/previous-payload.sha256"
- # Snapshot completed successfully before releasing exactly this package file.
- rm /usr/bin/resproxyd
- compact_released=yes
-}
-
-restore_compact() {
- [ "$(installed_field version)" = "$old_version" ] || return 1
- (cd / && sha256sum -c "$state/previous-payload.sha256") || return 1
- [ ! -L /usr/bin/resproxyd ] || return 1
- rm -f /usr/bin/resproxyd
- tar -C / -xf "$state/previous-payload.tar" || return 1
- /etc/init.d/resproxy start || return 1
- previous_recovered=yes
- note "previous package payload restored after installation failure"
+check_install_space() {
+ local free_kib
+ free_kib=$(df -Pk /overlay | awk 'NR == 2 { print $4 }')
+ printf '%s' "$free_kib" | grep -Eq '^[0-9]+$' || die "Cannot check overlay free space"
+ # Space in the installed executable is unavailable until APK replaces it.
+ # Releasing it ourselves would leave no executable after a reboot.
+ [ "$free_kib" -ge "$1" ] || die "Not enough overlay space for package update"
 }
 
 preflight() {
@@ -169,18 +188,23 @@ preflight() {
 	old_version=$(installed_field version)
 	[ -n "$old_version" ] || die "Installed package version is unavailable"
 	[ "$(apk version -t "$archive_version" "$old_version")" = '>' ] || die "APK version is not newer"
-	free_kib=$(df -Pk /overlay | awk 'NR == 2 { print $4 }')
-	printf '%s' "$free_kib" | grep -Eq '^[0-9]+$' || die "Cannot check overlay free space"
-	compact=no
- required_kib=$(( (archive_installed_size + 1023) / 1024 + 4096 ))
- if [ "$free_kib" -lt "$required_kib" ]; then
-  reclaimed_kib=$(reclaimable_binary_kib)
-  [ "$reclaimed_kib" -gt 0 ] && [ "$((free_kib + reclaimed_kib))" -ge "$required_kib" ] || die "Not enough reclaimable overlay space for package update"
-  mkdir -p "$state"; chmod 700 "$state"
-  check_compact_ram planned-stop
-  compact=yes
- fi
-	plan=$(apk_transaction --simulate "$1") || die "APK dependency preflight failed"
+	required_kib=$(( (archive_installed_size + 1023) / 1024 + 4096 ))
+	check_install_space "$required_kib"
+	offline_install=no
+	if plan=$(apk_transaction --no-network --simulate "$1" 2>/dev/null) &&
+	   ! printf '%s\n' "$plan" | awk -v replacement=xroute-openwrt '
+	    /^\([0-9]+\/[0-9]+\) Installing / && $3 != replacement { missing=1 }
+	    END { exit !missing }
+	   '; then
+		offline_install=yes
+	else
+		# Keep a separate index/cache for this worker. apk add --simulate
+		# does not refresh missing indexes after a reboot.
+		mkdir -p "$state"; chmod 700 "$state"
+		dependency_cache=$(mktemp -d "$state/dependencies.XXXXXXXX") || die "Cannot create APK dependency cache"
+		apk --cache-dir "$dependency_cache" update >&2 || die "APK dependency preflight failed"
+		plan=$(apk_transaction --simulate "$1") || die "APK dependency preflight failed"
+	fi
 	# New dependencies may be installed, but existing unrelated packages must
  # never be removed, downgraded or upgraded by this package's update.
  printf '%s\n' "$plan" | awk -v package="$pkg" -v replacement=xroute-openwrt -v legacy="$legacy_pkg" -v migration="$migration" '
@@ -195,9 +219,120 @@ preflight() {
  ' || die "APK update plan contains unexpected package changes"
 }
 
+preflight_ipk() {
+ pkg=$(installed_field name) || die "Installed package metadata unavailable"
+ old_version=$(installed_field version) || die "Installed package version is unavailable"
+ # The package and metadata are produced by update-download after a fresh
+ # signature check and retained in the root-owned transaction directory.
+ archive_version=$(jsonfilter -i "$state/release.json" -e '@.version')
+ archive_arch=$(jsonfilter -i "$state/release.json" -e '@.asset.arch')
+ [ "$(installed_field arch)" = "$archive_arch" ] || die "IPK architecture differs from installed package"
+ opkg compare-versions "$archive_version" '>>' "$old_version" || die "IPK version is not newer"
+ [ -f "$staged" ] && [ ! -L "$staged" ] || die "IPK file is missing or is a symlink"
+ inspected_hash=$(cat "$state/inspected-sha256")
+ [ "$(sha256sum "$staged" | cut -d ' ' -f 1)" = "$inspected_hash" ] || die "IPK changed since verification"
+
+ # Read only trusted control metadata without extracting package files.
+ control=$(tar -xzOf "$staged" ./control.tar.gz | tar -xzO ./control) || die "Cannot read IPK metadata"
+ field_from_control() { printf '%s\n' "$control" | awk -v key="$1:" '$1 == key { print $2 }'; }
+ [ "$(field_from_control Package)" = "$pkg" ] &&
+  [ "$(field_from_control Version)" = "$archive_version" ] &&
+  [ "$(field_from_control Architecture)" = "$archive_arch" ] || die "IPK differs from signed package metadata"
+ archive_installed_size=$(field_from_control Installed-Size)
+ printf '%s' "$archive_installed_size" | grep -Eq '^[1-9][0-9]{0,8}$' || die "Invalid IPK installed size"
+ check_install_space "$(( (archive_installed_size + 1023) / 1024 + 4096 ))"
+ plan=$(LC_ALL=C opkg --noaction install "$staged" 2>&1) || { printf '%s\n' "$plan" >&2; die "IPK dependency preflight failed"; }
+ # opkg's dry run may propose new dependencies. Require them to be installed
+ # separately so automatic updates never vary with active repository indexes.
+ printf '%s\n' "$plan" | awk -v package="$pkg" '
+  $1 == "Upgrading" && $2 == package { own++; next }
+  NF != 0 { unexpected=1 }
+  END { exit (unexpected || own != 1) }
+ ' || { printf '%s\n' "$plan" >&2; die "IPK update requires other package changes; install dependencies separately"; }
+}
+
+plan_operations() {
+ printf '%s\n' "$1" | sed -n 's/^([0-9][0-9]*\/[0-9][0-9]*) //p' | sort
+}
+
+dependency_cache_fingerprint() (
+ cd "$dependency_cache" || exit 1
+ for file in ./*; do
+  [ -f "$file" ] || continue
+  sha256sum "$file" || exit 1
+ done
+)
+
+verify_dependency_cache() {
+ [ -n "$dependency_cache" ] || return 0
+ local current_hashes
+ current_hashes=$(dependency_cache_fingerprint) && [ "$current_hashes" = "$dependency_hashes" ] ||
+  die "APK dependency cache changed after verification"
+}
+
+prepare_dependencies() {
+ [ "$offline_install" = no ] || return 0
+ local package_file="$1" dependencies archive archive_meta size dependency_kib cached_plan fetched
+ dependencies=$(printf '%s\n' "$plan" | awk '
+  /^\([0-9]+\/[0-9]+\) Installing / && $3 != "xroute-openwrt" {
+   if ($3 !~ /^[[:alnum:]][[:alnum:]_.+-]*$/ || $4 !~ /^\([[:alnum:]_.+~-]+\)$/) exit 1
+   print $3 "-" substr($4, 2, length($4)-2)
+  }') || die "APK dependency preflight failed"
+ set -f
+ set -- $dependencies
+ set +f
+ if [ -n "$dependencies" ]; then
+  # apk fetch validates each archive against its signed repository index.
+  # Only fetch the plan's new packages, with APK's normal cache filenames.
+  apk --cache-dir "$dependency_cache" fetch --match package --output "$dependency_cache" \
+   --pkgname-spec '${name}-${version}.${hash:8}.apk' "$@" >&2 || die "APK dependency preflight failed"
+ fi
+ dependency_hashes=$(dependency_cache_fingerprint) || die "Cannot verify APK dependency cache"
+ if [ -n "$dependencies" ]; then
+  dependency_kib=0
+  fetched=0
+  for archive in "$dependency_cache"/*.apk; do
+   [ -f "$archive" ] || die "APK dependency preflight failed"
+   archive_meta=$(apk adbdump "$archive") || die "Cannot read cached APK metadata"
+   size=$(archive_field installed-size)
+   case "$size" in ''|*[!0-9]*) die "Invalid APK dependency installed size";; esac
+   dependency_kib=$((dependency_kib + (size + 1023) / 1024))
+   fetched=$((fetched + 1))
+  done
+  [ "$fetched" -eq "$#" ] || die "APK dependency preflight failed"
+  check_install_space "$((required_kib + dependency_kib))"
+ fi
+ cached_plan=$(apk_transaction --no-network --simulate "$package_file") || die "APK dependency preflight failed"
+ [ "$(plan_operations "$cached_plan")" = "$(plan_operations "$plan")" ] || die "APK update plan contains unexpected package changes"
+ offline_install=yes
+}
+
+clear_dependency_cache() {
+ if [ -n "${dependency_cache:-}" ]; then
+  rm -rf "$dependency_cache" || :
+  dependency_cache=
+ fi
+}
+
+configured_state() {
+ ucode -e '
+import { cursor } from "uci";
+let config = cursor().get_all("/etc/config/resproxy", "main");
+if (type(config) != "object") exit(1);
+let enabled = config.enabled ?? "0";
+let routing = config.route_enabled ?? "0";
+let dns = config.dns_mode || "system";
+if (index(["0", "1"], enabled) < 0 || index(["0", "1"], routing) < 0 ||
+    index(["system", "proxy-only", "proxy-fallback-wan"], dns) < 0) exit(1);
+printf("%s:%s:%s", enabled, routing, dns);
+' 2>/dev/null
+}
+
 dns_ready() {
- [ "$(uci -q get resproxy.main.route_enabled 2>/dev/null || echo 0)" = 1 ] || return 0
- [ "$(uci -q get resproxy.main.dns_mode 2>/dev/null || echo system)" != system ] || return 0
+ case "$1" in
+  1:1:proxy-only|1:1:proxy-fallback-wan) ;;
+  *) return 0 ;;
+ esac
  ucode -e '
 import { readfile } from "fs";
 let raw = readfile("/var/run/resproxy/dns-interop.json");
@@ -213,12 +348,18 @@ exit(2);
 }
 
 ready() {
-	[ "$(uci -q get resproxy.main.enabled 2>/dev/null || echo 0)" = 1 ] || return 0
-	/usr/libexec/resproxy-status 2>/dev/null | grep -q '"running":true' || return 1
+ config_state=$(configured_state) || return 1
+ [ -z "${expected_config:-}" ] || [ "$config_state" = "$expected_config" ] || return 1
+ case "$config_state" in
+  0:*) [ ! -e /var/run/resproxy/capture-protected.active ]; return $? ;;
+ esac
+ [ -s /var/run/resproxy/hot-ready.json ] || return 1
+ [ ! -e /var/run/resproxy/configuration-recovery.json ] || return 1
  core_pid=$(cat /var/run/resproxy/xray-ready 2>/dev/null || :)
  case "$core_pid" in ''|*[!0-9]*) return 1;; esac
  [ "$core_pid" -gt 1 ] && kill -0 "$core_pid" 2>/dev/null || return 1
- dns_ready || return $?
+ /usr/libexec/resproxy-status 2>/dev/null | grep -q '"running":true' || return 1
+ dns_ready "$config_state" || return $?
  # A live process does not yet prove that its routing contract was applied.
  local_pool_hash=$(sha256sum /var/run/resproxy/health-pool.json 2>/dev/null | cut -d ' ' -f 1)
  [ -n "$local_pool_hash" ] || return 1
@@ -231,23 +372,12 @@ finish_install() {
  # Recovery must no longer look like APK activation: otherwise the init
  # script deliberately suppresses the old service's restart.
  if [ "$result" -ne 0 ]; then write_phase failed; fi
- # Recovery must no longer look like APK activation: otherwise the init
- # script deliberately suppresses the old service's restart.
- if [ "$result" -ne 0 ]; then write_phase failed; fi
- if [ "${compact_released:-no}" = yes ] && [ "${package_installed:-no}" != yes ]; then
-  if restore_compact; then
-   compact_released=no
-   rm -f "$state/previous-payload.tar" "$state/previous-payload.sha256" "$state/previous-files"
-  else note "recovery snapshot retained in RAM"; fi
- elif [ "${compact_stopped:-no}" = yes ] && [ "${package_installed:-no}" != yes ] && [ "${previous_recovered:-no}" != yes ]; then
-  /etc/init.d/resproxy start || :
- fi
- # A failed non-compact transaction can leave the old process alive behind
+ # A failed transaction can leave the old process alive behind
  # the intentional update guard. Reapply its routing contract only when the
  # package database still identifies exactly the previous installed version.
  # Never restore an old payload across a committed package replacement.
  if [ "$result" -ne 0 ] && [ "${capture_prepared:-no}" = yes ] &&
-    [ "${package_installed:-no}" != yes ] && [ "${previous_recovered:-no}" != yes ] &&
+    [ "${package_installed:-no}" != yes ] &&
     [ "$(installed_field name 2>/dev/null || :)" = "$pkg" ] &&
     [ "$(installed_field version 2>/dev/null || :)" = "${old_version:-}" ]; then
   if /etc/init.d/resproxy restart; then
@@ -258,74 +388,89 @@ finish_install() {
  if [ "$result" -ne 0 ]; then
   write_phase failed
   if [ "${install_attempted:-no}" = yes ] && [ -f "$staged" ]; then
-   mv "$staged" "$state/recovery.apk" || :
-   note "Verified APK retained in RAM for recovery"
+   mv "$staged" "$state/recovery.$package_format" || :
+   note "Verified package retained in RAM for recovery"
   fi
  fi
- rm -f "$busy" "$staged" "$runner" "$state/inspected-sha256" "$state/worker.pid"
+ clear_dependency_cache
+ rm -f "$staged" "$runner" "$state/inspected-sha256"
+ release_lock
  exit "$result"
 }
 
 install() {
- compact_stopped=no; compact_released=no; package_installed=no; install_attempted=no
- capture_prepared=no; previous_recovered=no
+ package_installed=no; install_attempted=no; capture_prepared=no
  trap finish_install EXIT
  trap 'exit 1' HUP INT TERM
+	# Only a package installed by this attempt can require activation retry.
+	rm -f "$state/version" "$state/activation-confirmed" "$state/legacy-recheck"
 	# Repeat guards immediately before installation, after the asynchronous stage.
- preflight "$staged"
- inspected_hash=$(cat "$state/inspected-sha256")
- [ "$(sha256sum "$staged" | cut -d ' ' -f 1)" = "$inspected_hash" ] || die "APK changed since inspection"
- printf '%s\n' "$archive_version" > "$state/version"
+ if [ "$package_format" = ipk ]; then
+  preflight_ipk
+ else
+  preflight "$staged"
+  prepare_dependencies "$staged"
+  inspected_hash=$(cat "$state/inspected-sha256")
+  [ "$(sha256sum "$staged" | cut -d ' ' -f 1)" = "$inspected_hash" ] || die "APK changed since inspection"
+  verify_dependency_cache
+ fi
+ expected_config=$(configured_state) || die "Cannot read the XRoute configuration"
  old_autostart=no
  if /etc/init.d/resproxy enabled; then old_autostart=yes; fi
  /usr/bin/resproxyd capture-protect || die "Cannot protect LAN before update"
  capture_prepared=yes
- if [ "$compact" = yes ]; then prepare_compact; fi
  write_phase installing
  install_attempted=yes
  # APK normally sanitizes script environments. Preserve only this trusted
  # environment so old package removal hooks cannot open a capture gap.
- if [ "$migration" = yes ]; then set -- "$staged" "$legacy_pkg"; else set -- "$staged"; fi
- if ! env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin RESPROXY_KEEP_CAPTURE=1 apk --preserve-env add "$@"; then
+ if [ "$package_format" = ipk ]; then
+  set -- /bin/opkg --nodeps install "$staged"
+ else
+  if [ "$migration" = yes ]; then set -- "$staged" "$legacy_pkg"; else set -- "$staged"; fi
+  set -- --preserve-env add --no-network "$@"
+  if [ -n "$dependency_cache" ]; then set -- --cache-dir "$dependency_cache" "$@"; fi
+  set -- /usr/bin/apk "$@"
+ fi
+ note "installing verified package without fetching dependencies"
+ if ! env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin RESPROXY_KEEP_CAPTURE=1 "$@"; then
   write_phase failed
-  write_phase failed
-  if [ "$compact" = yes ]; then
-   if restore_compact; then
-    compact_released=no
-    rm -f "$state/previous-payload.tar" "$state/previous-payload.sha256" "$state/previous-files"
-    write_phase failed
-    die "Package installation failed; previous package restored"
-   fi
-   write_phase failed
-   die "Package installation failed; recovery snapshot retained in RAM"
-  fi
-  write_phase failed
-  die "Package installation failed; previous APK is not retained"
+  die "Package installation failed; previous package is not retained"
  fi
  package_installed=yes
-	if [ "$(installed_field version)" != "$(cat "$state/version")" ]; then
+	if [ "$(installed_field version)" != "$archive_version" ]; then
 		write_phase failed
-		die "Installed package version differs from selected APK"
+		die "Installed package version differs from selected package"
 	fi
- # APK has committed the new version; restoring old files would no longer
- # match its database. Release installation-only RAM before starting both
- # processes, including on devices with a small tmpfs.
- rm -f "$state/previous-payload.tar" "$state/previous-payload.sha256" "$state/previous-files"
- compact_released=no
+ printf '%s\n' "$archive_version" > "$state/version"
+ # Release installation-only RAM before activating the new version.
+ clear_dependency_cache
  restore_autostart || die "Package installed, but cannot restore service autostart"
  printf '%s\n' "$archive_version" > "$state/status-version"
+ expected_version=$archive_version
+ activate
+}
+
+activate() {
+	[ "$(installed_field version)" = "$expected_version" ] || die "The installed package changed before activation"
+	config_state=$(configured_state) || die "Cannot read the XRoute configuration during activation"
+	[ -z "${expected_config:-}" ] || [ "$config_state" = "$expected_config" ] ||
+		die "The XRoute configuration changed during activation"
+	enable_flags=${config_state%:*}
 	write_phase activating
-	if ! /etc/init.d/resproxy restart; then
+	if ! RESPROXY_ACTIVATING_FLAGS="$enable_flags" /etc/init.d/resproxy restart; then
 		write_phase failed
 		die "Package installed, but service did not restart"
 	fi
 	i=0
-	while [ "$i" -lt 120 ]; do
+	# The service may compile a large external ruleset before confirming routes.
+	while [ "$i" -lt 300 ]; do
 		readiness=0
 		ready || readiness=$?
 		if [ "$readiness" = 0 ]; then
+			[ "$(installed_field version)" = "$expected_version" ] || die "The installed package changed during activation"
+			cat "$state/version" > "$state/activation-confirmed"
 			write_phase completed
-   rm -f "$state/recovery.apk"
+   rm -f "$state/recovery.$package_format"
    rm -f "$state/previous-payload.tar" "$state/previous-payload.sha256" "$state/previous-files"
 			exit 0
 		fi
@@ -334,10 +479,38 @@ install() {
 			die "Package installed, but configured DNS is unavailable: $dns_reason"
 		fi
 		i=$((i + 1))
-		sleep 1
+		sleep 2
 	done
 	write_phase failed
 	die "Package installed, but service did not become ready"
+}
+
+activation_can_retry() {
+ [ -s "$state/version" ] && [ "$1" = "$(cat "$state/version")" ] || return 1
+ if [ -z "${reported_phase:-}" ]; then confirm_legacy_completion "$1"; fi
+ [ "${reported_phase:-$(cat "$phase" 2>/dev/null || :)}" = failed ]
+}
+
+confirm_legacy_completion() {
+ [ "$(cat "$phase" 2>/dev/null || :)" = completed ] || return 0
+ [ "$(cat "$state/version" 2>/dev/null || :)" = "$1" ] || return 0
+ [ "$(cat "$state/activation-confirmed" 2>/dev/null || :)" != "$1" ] || return 0
+ # The previous package's copied worker may have used weaker ready checks.
+ readiness=0
+ ready || readiness=$?
+ if [ "$readiness" = 0 ]; then
+  printf '%s\n' "$1" > "$state/activation-confirmed"
+  return
+ fi
+ if [ "$readiness" = 1 ] && configured_state >/dev/null && read -r uptime _ < /proc/uptime; then
+  now=${uptime%.*}
+  if ! read -r checked_version deadline 2>/dev/null < "$state/legacy-recheck" || [ "$checked_version" != "$1" ]; then
+   deadline=$((now + 600))
+   printf '%s %s\n' "$1" "$deadline" > "$state/legacy-recheck"
+  fi
+  if [ "$now" -lt "$deadline" ]; then reported_phase=activating; return; fi
+ fi
+ reported_phase=failed
 }
 
 # r11's old supervisor needs to finish its restart before its pending marker
@@ -364,18 +537,29 @@ migrate_legacy() {
 }
 
 github_check() {
- trap 'rm -f "$busy" "$runner" "$state/worker.pid"' EXIT
+ trap 'rm -f "$runner"; release_lock' EXIT
+ trap 'exit 1' HUP INT TERM
  if resproxyd update-check > "$state/remote.log" 2>&1; then
+  # A successful check supersedes a previous installation error. Keep an
+  # actionable activation failure and retain the installation log either way.
+  if [ "$(cat "$phase" 2>/dev/null || :)" = failed ]; then
+   local current_version
+   current_version=$(installed_field version 2>/dev/null || :)
+   if [ ! -s "$state/version" ] || { [ -n "$current_version" ] && ! activation_can_retry "$current_version"; }; then
+    write_phase idle
+   fi
+  fi
   echo checked > "$remote_phase"
  else echo failed > "$remote_phase"; fi
 }
 github_install() {
- trap 'rm -f "$busy" "$runner" "$state/github-sha256" "$state/worker.pid"' EXIT
+ trap 'rm -f "$runner" "$state/github-sha256"; release_lock' EXIT
+ trap 'exit 1' HUP INT TERM
  if ! resproxyd update-download > "$state/remote.log" 2>&1; then
   echo failed > "$remote_phase"; return 1
  fi
  expected_hash=$(cat "$state/github-sha256")
- printf '%s' "$expected_hash" | grep -Eq '^[0-9a-f]{64}$' || die "Invalid GitHub APK checksum"
+ printf '%s' "$expected_hash" | grep -Eq '^[0-9a-f]{64}$' || die "Invalid GitHub package checksum"
  mv "$candidate" "$staged"
  printf '%s\n' "$expected_hash" > "$state/inspected-sha256"
  echo downloaded > "$remote_phase"
@@ -384,77 +568,93 @@ github_install() {
  trap - EXIT
  install > "$state/install.log" 2>&1
 }
+
+reap_dead_worker() (
+ exec 9>"$state/reaper.lock"
+ flock -n 9 || exit 0
+ reap_dead_worker_locked
+)
+
 case "${1:-}" in
+ supports-local-input)
+	[ "$package_format" = apk ]
+  ;;
  status)
-  if [ -f "$busy" ] && [ -s "$state/worker.pid" ]; then
-   worker_identity=$(cat "$state/worker.pid" 2>/dev/null || :)
-   worker_pid=$worker_identity
-   case "$worker_pid" in ''|*[!0-9]*) worker_pid=0;;esac
-   # The worker removes its lock before exiting. A poll can observe the
-   # old PID after that successful cleanup, so recheck the same lock/PID.
-   if { [ "$worker_pid" -le 1 ] || ! kill -0 "$worker_pid" 2>/dev/null; } &&
-      [ -f "$busy" ] && [ "$(cat "$state/worker.pid" 2>/dev/null || :)" = "$worker_identity" ]; then
-    echo 'Update worker stopped; retry the update' > "$state/remote.log"
-    echo failed > "$remote_phase"; write_phase failed
-    rm -f "$busy" "$state/worker.pid"
-   fi
-  fi
+  if [ -f "$busy" ] && ! worker_alive; then reap_dead_worker; fi
   # APK queries may wait for the installer's database lock. Poll only RAM
   # while a worker is active so LuCI's progress RPC remains responsive.
   if [ -f "$busy" ]; then
    status_version=$(cat "$state/status-version" 2>/dev/null || :)
   else
    status_version=$(installed_field version)
+   confirm_legacy_completion "$status_version"
    if [ -d "$state" ]; then printf '%s\n' "$status_version" > "$state/status-version";fi
   fi
   printf 'version=%s\n' "$status_version"
-		printf 'phase=%s\n' "$(cat "$phase" 2>/dev/null || echo idle)"
+  printf 'package_format=%s\n' "$package_format"
+		printf 'phase=%s\n' "${reported_phase:-$(cat "$phase" 2>/dev/null || echo idle)}"
 		[ -f "$busy" ] && echo busy=yes || echo busy=no
-  printf 'remote_phase=%s\n' "$(cat "$remote_phase" 2>/dev/null || echo idle)"
-  if [ "$(cat "$remote_phase" 2>/dev/null || :)" = checked ] && [ -s "$state/release.json" ]; then
+  if [ ! -f "$busy" ] && activation_can_retry "$status_version"; then echo retry_activation=yes; fi
+  # Read the check identity first: a new identity is published after "checking".
+  status_check=$(cat "$state/remote-check" 2>/dev/null || :)
+  status_remote=$(cat "$remote_phase" 2>/dev/null || echo idle)
+  printf 'remote_phase=%s\n' "$status_remote"
+  [ -z "$status_check" ] || printf 'remote_check=%s\n' "$status_check"
+  if [ "$status_remote" = checked ] && [ -s "$state/release.json" ]; then
    printf 'release='; cat "$state/release.json"; printf '\n'
   fi
-  if [ "$(cat "$remote_phase" 2>/dev/null || :)" = failed ] && [ -s "$state/remote.log" ]; then
+  if [ "$status_remote" = failed ] && [ -s "$state/remote.log" ]; then
    printf 'remote_error=%s\n' "$(tail -n 1 "$state/remote.log" | cut -c 1-240)"
   fi
-		if [ "$(cat "$phase" 2>/dev/null || :)" = failed ] && [ -s "$state/install.log" ]; then
+		if [ "${reported_phase:-}" = failed ]; then
+			printf 'error=%s\n' 'Installed package readiness could not be confirmed; retry activation'
+		elif [ "$(cat "$phase" 2>/dev/null || :)" = failed ] && [ -s "$state/install.log" ]; then
 			printf 'error=%s\n' "$(tail -n 1 "$state/install.log" | cut -c 1-240)"
 		fi
 		;;
  check|github-start)
-  umask 077
-  mkdir -p "$state"; chmod 700 "$state"
-  ( set -C; : > "$busy" ) 2>/dev/null || die "Another update is in progress"
-  trap 'rm -f "$busy" "$runner"' EXIT
-  printf '%s\n' "$(installed_field version)" > "$state/status-version"
+  claim_update
+  trap 'rm -f "$runner" "$state/remote-check.next"; release_lock' EXIT
   cp "$0" "$runner"; chmod 700 "$runner"
   if [ "$1" = check ]; then
+   check_id=$$-$(worker_start_time "$$")
    echo checking > "$remote_phase"
-   /bin/sh "$runner" github-check-worker </dev/null > "$state/check-worker.log" 2>&1 &
+   printf '%s\n' "$check_id" > "$state/remote-check.next"
+   mv -f "$state/remote-check.next" "$state/remote-check"
+   worker=github-check-worker
   else
+   printf '%s\n' "$(installed_field version)" > "$state/status-version"
    [ -s "$state/release.json" ] || die "Check for updates first"
    echo downloading > "$remote_phase"
-   /bin/sh "$runner" github-install-worker </dev/null > "$state/check-worker.log" 2>&1 &
+   worker=github-install-worker
   fi
-  printf '%s\n' "$!" > "$state/worker.pid"
+  # Once spawned, only the worker may clear the staged state.
   trap - EXIT
+  /bin/sh "$runner" "$worker" </dev/null > "$state/check-worker.log" 2>&1 &
+  exec 9>&-
   echo started=pending
   ;;
  github-check-worker)
-  [ -f "$busy" ] || die "No pending update check"
+  register_worker
   github_check
   ;;
  github-install-worker)
-  [ -f "$busy" ] || die "No pending GitHub update"
+  register_worker
   github_install
   ;;
 	inspect)
-  [ ! -f "$busy" ] || die "Another update is in progress"
+		[ "$package_format" = apk ] || die "IPK updates require a signed release manifest"
+		claim_update
+		trap 'clear_dependency_cache; release_lock' EXIT
+		trap 'exit 1' HUP INT TERM
+		register_worker
 		preflight "$candidate"
-		printf 'version=%s\narch=%s\nsize=%s\nsha256=%s\ncompact=%s\n' \
-			"$archive_version" "$archive_arch" "$archive_size" "$(sha256sum "$candidate" | cut -d ' ' -f 1)" "$compact"
+		prepare_dependencies "$candidate"
+		printf 'version=%s\narch=%s\nsize=%s\nsha256=%s\ncompact=no\n' \
+			"$archive_version" "$archive_arch" "$archive_size" "$(sha256sum "$candidate" | cut -d ' ' -f 1)"
 		;;
  fingerprint)
+  [ "$package_format" = apk ] || die "IPK updates require a signed release manifest"
   [ ! -f "$busy" ] || die "Another update is in progress"
   [ -f "$candidate" ] && [ ! -L "$candidate" ] || die "APK file is missing or is a symlink"
   candidate_size=$(wc -c < "$candidate")
@@ -464,11 +664,17 @@ case "${1:-}" in
   # before stopping the service or changing any installed file.
   printf 'sha256=%s\n' "$(sha256sum "$candidate" | cut -d ' ' -f 1)"
   ;;
-	start)
-		mkdir -p "$state"
-		chmod 700 "$state"
-		( set -C; : > "$busy" ) 2>/dev/null || die "Another update is in progress"
-		trap 'rm -f "$busy" "$staged" "$runner" "$state/inspected-sha256" "$state/worker.pid"' EXIT
+	start|start-local)
+		[ "$package_format" = apk ] || die "IPK updates require a signed release manifest"
+		if [ "$1" = start-local ]; then
+			case "${3:-}" in
+				/tmp/xroute-install.??????/package.apk) candidate=$3 ;;
+				*) die "Invalid local installer path" ;;
+			esac
+			[ ! -L "${candidate%/*}" ] || die "Invalid local installer directory"
+		fi
+		claim_update
+		trap 'rm -f "$staged" "$runner" "$state/inspected-sha256"; release_lock' EXIT
   printf '%s\n' "$(installed_field version)" > "$state/status-version"
 		expected_hash=${2:-}
 		printf '%s' "$expected_hash" | grep -Eq '^[0-9a-f]{64}$' || die "A SHA-256 hash from APK inspection is required"
@@ -482,20 +688,52 @@ case "${1:-}" in
   cp "$0" "$runner"
   chmod 700 "$runner"
   echo idle > "$remote_phase"
+  rm -f "$state/version" "$state/activation-confirmed" "$state/legacy-recheck"
   write_phase staged
-		/bin/sh "$runner" install </dev/null > "$state/install.log" 2>&1 &
-		printf '%s\n' "$!" > "$state/worker.pid"
 		trap - EXIT
+		/bin/sh "$runner" install </dev/null > "$state/install.log" 2>&1 &
+		exec 9>&-
 		printf 'started=pending\n'
 		;;
 	install)
-		[ -f "$busy" ] && [ -f "$staged" ] || die "No staged update"
+		[ -f "$staged" ] || die "No staged update"
+		register_worker
 		install
 		;;
+ retry-activation)
+  retry_version=$(installed_field version)
+  activation_can_retry "$retry_version" || die "No failed activation to retry"
+  claim_update
+  trap 'rm -f "$runner"; release_lock' EXIT
+  reported_phase=
+  [ "$(installed_field version)" = "$retry_version" ] && activation_can_retry "$retry_version" || die "No failed activation to retry"
+  cp "$0" "$runner"; chmod 700 "$runner"
+  echo idle > "$remote_phase"
+  write_phase activating
+  trap - EXIT
+  /bin/sh "$runner" activation-worker "$retry_version" </dev/null > "$state/install.log" 2>&1 &
+  exec 9>&-
+  echo started=pending
+  ;;
+ activation-worker)
+  register_worker
+  trap finish_install EXIT
+  trap 'exit 1' HUP INT TERM
+  package_installed=yes
+  [ "$(cat "$phase" 2>/dev/null || :)" = activating ] || die "No activation in progress"
+  expected_version=${2:-}
+  [ -n "$expected_version" ] && [ "$(installed_field version)" = "$expected_version" ] &&
+   [ "$(cat "$state/version" 2>/dev/null || :)" = "$expected_version" ] || die "The installed package changed before retry"
+  # The selected APK is already installed. Retry against the now-saved
+  # configuration, including changes the administrator made to recover.
+  expected_config=$(configured_state) || die "Cannot read the XRoute configuration"
+  /usr/bin/resproxyd capture-protect || die "Cannot protect LAN before retrying activation"
+  activate
+  ;;
 	migrate-legacy)
 		migrate_legacy
 		;;
 	*)
-		die "Usage: sb-gateway-upgrade {status|check|github-start|inspect|fingerprint|start}"
+		die "Usage: sb-gateway-upgrade {status|check|github-start|inspect|fingerprint|start|retry-activation}"
 		;;
 esac

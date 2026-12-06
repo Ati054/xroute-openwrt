@@ -7,7 +7,9 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -92,5 +94,36 @@ func TestLazySharingRestartAndRelease(t *testing.T) {
 	}
 	if helper.port != port {
 		t.Fatal("cached handler port changed")
+	}
+}
+
+func TestPluginTCPInventoryDistinguishesClosingFromIdle(t *testing.T) {
+	const port = 7744
+	const local = "0100007F:1E40"
+	const client = "0100007F:9201"
+	checks := []struct {
+		name string
+		row  string
+		busy bool
+	}{
+		{"listening", "0: " + local + " 00000000:0000 0A", false},
+		{"time-wait", "1: " + local + " " + client + " 06", false},
+		{"same-port-another-address", "2: 0164A8C0:1E40 " + client + " 01", false},
+		{"half-closed-server", "3: " + local + " " + client + " 08", true},
+		{"half-closed-client", "4: " + client + " " + local + " 05", true},
+		{"pending-handshake", "5: " + client + " " + local + " 02", true},
+	}
+	for _, check := range checks {
+		t.Run(check.name, func(t *testing.T) {
+			if got := pluginTCPInUse(strings.NewReader(check.row+"\n"), port); got != check.busy {
+				t.Fatalf("active = %t, want %t", got, check.busy)
+			}
+		})
+	}
+	if !pluginTCPInUse(iotest.ErrReader(io.ErrUnexpectedEOF), port) {
+		t.Fatal("a failed inventory read made the helper eligible for retirement")
+	}
+	if !pluginTCPInUse(strings.NewReader(strings.Repeat("\n", (1<<20)+1)), port) {
+		t.Fatal("a truncated inventory made the helper eligible for retirement")
 	}
 }

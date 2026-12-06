@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/Ati054/xroute-openwrt/internal/catalog"
+	"github.com/Ati054/xroute-openwrt/internal/connectioncatalog"
 	"github.com/Ati054/xroute-openwrt/internal/generation"
 	"github.com/Ati054/xroute-openwrt/internal/subscription"
 	"github.com/Ati054/xroute-openwrt/internal/xray"
@@ -23,6 +24,10 @@ type Runtime interface {
 	Restore(context.Context, string, string) error
 }
 
+type stagedRuntime interface {
+	BeginSwitch(context.Context, string, string, json.RawMessage) (xray.SwitchResult, error)
+}
+
 type Choose func([]catalog.Node) (string, error)
 
 type Service struct {
@@ -31,8 +36,29 @@ type Service struct {
 	AfterSwitch func(previous, next []catalog.Node) (rollback func() error, err error)
 	// Non-nil is an immutable allowlist of configured providers. An empty
 	// allowlist admits none; cleanup of an old durable generation is separate.
-	AllowedProviders map[string]bool
-	mu               sync.Mutex
+	AllowedProviders    map[string]bool
+	ConfiguredProviders func() map[string]bool
+	GraphSourceAllowed  func(string) bool
+	GraphTargets        *connectioncatalog.DerivedTargets
+	GraphTargetsFor     func(generation.StateManifest) (*connectioncatalog.DerivedTargets, error)
+	InitialGraphChoices func(context.Context, *connectioncatalog.Snapshot, connectioncatalog.Bindings, map[string]string) error
+	// Called outside mu, once on a recovery incident and once on resolution.
+	// The generation binds the event to its immutable published state.
+	OnRecovery      func(generation string, err error)
+	mu              sync.Mutex
+	publish         func(string) error
+	pending         *pendingPublication
+	closed          bool
+	recoveryWake    chan struct{}
+	recoveryRunning bool
+	retirements     []xray.RetirementIntent
+}
+
+func (s *Service) providerSnapshot() map[string]bool {
+	if s.ConfiguredProviders != nil {
+		return s.ConfiguredProviders()
+	}
+	return s.AllowedProviders
 }
 
 type Result struct {
@@ -48,7 +74,13 @@ type Result struct {
 // supplied by the health controller and must refer to the new full catalog.
 // An empty choice imports an unselected catalog without switching traffic.
 func (s *Service) Apply(ctx context.Context, providerID string, feed []byte, maxNodes int, selector string, choose Choose) (Result, error) {
-	return s.apply(ctx, providerID, feed, maxNodes, selector, choose, true)
+	return s.ApplyWithPreparation(ctx, ctx, providerID, feed, maxNodes, selector, choose)
+}
+
+// ApplyWithPreparation lets interactive work interrupt catalog preparation.
+// An admitted publication and its rollback keep the main operation context.
+func (s *Service) ApplyWithPreparation(ctx, prepare context.Context, providerID string, feed []byte, maxNodes int, selector string, choose Choose) (Result, error) {
+	return s.apply(ctx, prepare, providerID, feed, maxNodes, selector, choose, true)
 }
 
 // Import prepares a catalog while the proxy service is stopped. It validates
@@ -58,19 +90,32 @@ func (s *Service) Import(ctx context.Context, providerID string, feed []byte, ma
 	if s.Runtime != nil || s.AfterSwitch != nil {
 		return Result{}, errors.New("offline import cannot use a live runtime")
 	}
-	return s.apply(ctx, providerID, feed, maxNodes, "", func([]catalog.Node) (string, error) { return "", nil }, false)
+	return s.apply(ctx, ctx, providerID, feed, maxNodes, "", func([]catalog.Node) (string, error) { return "", nil }, false)
 }
 
-func (s *Service) apply(ctx context.Context, providerID string, feed []byte, maxNodes int, selector string, choose Choose, live bool) (Result, error) {
+func (s *Service) apply(ctx, prepare context.Context, providerID string, feed []byte, maxNodes int, selector string, choose Choose, live bool) (Result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return Result{}, errors.New("subscription publication coordinator is closed")
+	}
 	if live && (s.Runtime == nil || choose == nil || selector == "") {
 		return Result{}, errors.New("refresh runtime, selector and choice are required")
 	}
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	if s.AllowedProviders != nil && !s.AllowedProviders[providerID] {
+	if err := s.reconcilePublication(ctx); err != nil {
+		return Result{}, err
+	}
+	if len(s.retirements) != 0 {
+		return Result{}, ErrRetirementDeliveryPending
+	}
+	if err := prepare.Err(); err != nil {
+		return Result{}, err
+	}
+	providers := s.providerSnapshot()
+	if providers != nil && !providers[providerID] {
 		return Result{}, errors.New("subscription source is no longer configured")
 	}
 	previous := []catalog.Node{}
@@ -81,10 +126,10 @@ func (s *Service) apply(ctx context.Context, providerID string, feed []byte, max
 		return Result{}, fmt.Errorf("current generation cannot be verified: %w", err)
 	}
 	retiredProviders := false
-	if s.AllowedProviders != nil {
+	if providers != nil {
 		retained := make([]catalog.Node, 0, len(previous))
 		for _, node := range previous {
-			if s.AllowedProviders[node.ProviderID] {
+			if providers[node.ProviderID] {
 				retained = append(retained, node)
 			} else {
 				retiredProviders = true
@@ -128,18 +173,20 @@ func (s *Service) apply(ctx context.Context, providerID string, feed []byte, max
 	}
 	defer builder.Abort()
 	accepted := 0
-	stats, err := subscription.StreamValidated(ctx, providerID, feed, maxNodes, xray.ValidateOutbound, func(node catalog.Node) error {
+	stats, err := subscription.StreamPrepared(prepare, providerID, feed, maxNodes, func(node *catalog.Node) error {
+		return xray.ValidateCatalogOutbound(prepare, node)
+	}, func(node catalog.Node) error {
 		accepted++
-		return builder.Append(ctx, fmt.Sprintf("row-%d", accepted), node)
+		return builder.Append(prepare, fmt.Sprintf("row-%d", accepted), node)
 	})
 	if err != nil {
 		return Result{}, err
 	}
-	imported, err := builder.Seal(ctx)
+	imported, err := builder.Seal(prepare)
 	if err != nil {
 		return Result{}, err
 	}
-	parsed, err := generation.ReadNodeMetadata(ctx, imported)
+	parsed, err := generation.ReadNodeMetadata(prepare, imported)
 
 	if err != nil {
 		return Result{}, err
@@ -211,7 +258,7 @@ func (s *Service) apply(ctx context.Context, providerID string, feed []byte, max
 	}
 	id := previousID
 	if !metadataOnly {
-		id, err = s.Store.StageIndexed(ctx, next, xray.RenderOutbound)
+		id, err = s.Store.StageIndexed(prepare, next, xray.RenderOutbound)
 		if err != nil {
 			return Result{}, err
 		}
@@ -221,56 +268,136 @@ func (s *Service) apply(ctx context.Context, providerID string, feed []byte, max
 		}
 	}
 
+	pins, err := pinPublicationCatalogs(prepare, current, next)
+	defer func() {
+		for _, release := range pins {
+			release()
+		}
+	}()
+	if err != nil {
+		return Result{}, err
+	}
+	if err := prepare.Err(); err != nil {
+		return Result{}, err
+	}
+	retainRollback := func(repair *pendingRollback, publication xray.SwitchPublication) {
+		s.pending = &pendingPublication{
+			generation: id, publication: publication, release: pins, rollback: repair,
+		}
+		pins = nil
+		s.signalRecoveryLocked()
+	}
 	var switched xray.SwitchResult
 	if selectedID != "" {
-		switched, err = s.Runtime.Switch(ctx, selector, selectedID, definition)
+		if staged, ok := s.Runtime.(stagedRuntime); ok {
+			switched, err = staged.BeginSwitch(ctx, selector, selectedID, definition)
+		} else {
+			switched, err = s.Runtime.Switch(ctx, selector, selectedID, definition)
+		}
 		if err != nil {
+			if switched.Publication != nil {
+				repair := &pendingRollback{previous: previousID, selector: switched.Publication}
+				if rollbackErr := repair.attempt(false); rollbackErr != nil {
+					if switched.Publication.CoreExited() != nil {
+						retainRollback(repair, switched.Publication)
+					}
+					err = errors.Join(err, rollbackErr)
+				}
+			}
 			return Result{}, err
 		}
 	}
 	var rollbackRuntime func() error
+	rollback := func(cause error) error {
+		repair := &pendingRollback{previous: previousID, pool: rollbackRuntime, selector: switched.Publication}
+		repairErr := repair.attempt(false)
+		var selectorErr error
+		if switched.Publication == nil && switched.Changed {
+			if switched.PreviousTag == "" {
+				selectorErr = errors.New("prior selector is unknown")
+			} else {
+				selectorErr = s.Runtime.Restore(ctx, selector, switched.PreviousTag)
+			}
+		}
+		// An old mutable runtime has no captured selector rollback receipt.
+		// Only retain a repair the worker can actually execute safely.
+		if repairErr != nil && selectorErr == nil &&
+			(switched.Publication == nil || switched.Publication.CoreExited() != nil) {
+			retainRollback(repair, switched.Publication)
+		}
+		if err := errors.Join(repairErr, selectorErr); err != nil {
+			return errors.Join(cause, fmt.Errorf("runtime rollback uncertain: %w", err))
+		}
+		return cause
+	}
+	checkAdmission := func() error {
+		if intent := switched.Retirement; intent != nil {
+			if !switched.Changed || intent.Tag() != switched.PreviousTag || intent.Key() == "" || intent.CoreExited() == nil || switched.Publication != nil && switched.Publication.CoreExited() != intent.CoreExited() {
+				return errors.New("invalid captured retirement ownership")
+			}
+			if err := intent.BeforePublish(); err != nil {
+				return err
+			}
+		}
+		if switched.Publication != nil && switched.Publication.CoreExited() == nil {
+			return errors.New("publication has no captured core exit receipt")
+		}
+		if publication, ok := switched.Publication.(interface{ BeforePublish() error }); ok {
+			return publication.BeforePublish()
+		}
+		return nil
+	}
+	if err := checkAdmission(); err != nil {
+		return Result{}, rollback(err)
+	}
 	if s.AfterSwitch != nil {
 		rollbackRuntime, err = s.AfterSwitch(previous, next)
 		if err != nil {
-			if switched.Changed && switched.PreviousTag == "" {
-				return Result{}, fmt.Errorf("runtime pool update failed and prior selector is unknown: %w", err)
-			}
-			if switched.Changed && switched.PreviousTag != "" {
-				if restoreErr := s.Runtime.Restore(ctx, selector, switched.PreviousTag); restoreErr != nil {
-					return Result{}, fmt.Errorf("runtime pool update failed and selector restore is uncertain: %w; restore: %v", err, restoreErr)
-				}
-			}
-			return Result{}, fmt.Errorf("runtime pool update failed: %w", err)
+			return Result{}, rollback(fmt.Errorf("runtime pool update failed: %w", err))
 		}
 	}
 	var publishErr error
-	if !live && ctx.Err() != nil {
-		return Result{}, ctx.Err()
+	if ctx.Err() != nil {
+		return Result{}, rollback(ctx.Err())
+	}
+	if err := checkAdmission(); err != nil {
+		return Result{}, rollback(err)
 	}
 	if metadataOnly {
 		publishErr = s.Store.PublishMetadata(id, next)
+	} else if s.publish != nil {
+		publishErr = s.publish(id)
 	} else {
 		publishErr = s.Store.Publish(id)
 	}
 	if err := publishErr; err != nil {
-		if rollbackRuntime != nil {
-			if rollbackErr := rollbackRuntime(); rollbackErr != nil {
-				return Result{}, fmt.Errorf("generation publication failed and runtime pool rollback is uncertain: %w; rollback: %v", err, rollbackErr)
-			}
+		if generation.PublicationChanged(err) {
+			// The pointer may already select the new catalog. Reverting only RAM
+			// and Xray here would create a split state. No old handler is retired
+			// on this path; a later publication retry must confirm durability.
+			s.pending = &pendingPublication{generation: id, publication: switched.Publication, retirement: switched.Retirement, release: pins}
+			pins = nil // Catalog-only imports also require durability recovery.
+			s.signalRecoveryLocked()
+			return Result{GenerationID: id, SelectedID: selectedID, Delta: delta, ParseStats: stats}, err
 		}
-		if switched.Changed && switched.PreviousTag == "" {
-			return Result{}, fmt.Errorf("generation publication failed and prior selector is unknown: %w", err)
-		}
-		if switched.Changed {
-			if restoreErr := s.Runtime.Restore(ctx, selector, switched.PreviousTag); restoreErr != nil {
-				return Result{}, fmt.Errorf("publish failed and selector restore is uncertain: %w; restore: %v", err, restoreErr)
-			}
-		}
-		return Result{}, fmt.Errorf("generation publication failed: %w", err)
+		return Result{}, rollback(fmt.Errorf("generation publication failed: %w", err))
 	}
 	oldTag := ""
-	if switched.Changed {
+	if switched.Publication != nil {
+		if err := switched.Publication.Commit(); err != nil {
+			// The durable pointer already names this catalog. Keep the exact
+			// transaction and both reader generations until reconciliation,
+			// just as for a lost post-rename durability acknowledgement.
+			s.pending = &pendingPublication{generation: id, publication: switched.Publication, retirement: switched.Retirement, release: pins}
+			pins = nil
+			s.signalRecoveryLocked()
+			return Result{GenerationID: id, SelectedID: selectedID, Delta: delta, ParseStats: stats}, fmt.Errorf("catalog published but selector ownership commit is uncertain: %w", err)
+		}
+	} else if switched.Changed && switched.Retirement == nil {
 		oldTag = switched.PreviousTag
+	}
+	if switched.Retirement != nil {
+		s.retirements = append(s.retirements, switched.Retirement)
 	}
 	return Result{GenerationID: id, SelectedID: selectedID, OldTag: oldTag, Delta: delta, ParseStats: stats}, nil
 }

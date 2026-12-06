@@ -5,6 +5,33 @@ import (
 	"testing"
 )
 
+func TestDefaultPoolSelectorFollowsExplicitExits(t *testing.T) {
+	policy := BasePolicy{ID: "main", DefaultPool: "pool-internet", ProxyFailure: "wan",
+		Rules: []RouteRule{{ID: "bank", Action: "direct", Domains: []string{"bank.example"}}},
+	}
+	inbounds := []string{"resproxy-socks"}
+	for _, useGraph := range []bool{false, true} {
+		graph := map[GraphRouteKey]bool{{Policy: "main", Rule: DefaultPoolRouteID}: useGraph}
+		rules := appendPolicyExceptions(nil, policy, inbounds, graph)
+		rules = appendPolicyDefault(rules, map[string]any{"type": "field", "inboundTag": inbounds}, policy, graph)
+		if rules[0].(map[string]any)["outboundTag"] != "direct-wan" {
+			t.Fatalf("explicit rule lost priority: %v", rules)
+		}
+		want := "resproxy-pool-internet"
+		if useGraph {
+			want = "resproxy-graph:main:rule:xroute-default-pool:tcp"
+		}
+		if rules[1].(map[string]any)["balancerTag"] != want {
+			t.Fatalf("default used the wrong selector: %v", rules)
+		}
+	}
+	policy.DefaultPoolWAN = true
+	rules := appendPolicyDefault(nil, map[string]any{"type": "field", "inboundTag": inbounds}, policy, nil)
+	if rules[0].(map[string]any)["balancerTag"] != WANFallbackTag("pool-internet") {
+		t.Fatalf("default pool ignored its explicit WAN fallback: %v", rules)
+	}
+}
+
 func TestTrafficConditionValidation(t *testing.T) {
 	valid := RouteRule{ID: "custom", Name: "Рабочие сервисы", Action: "direct", Network: "tcp", Protocols: []string{"http", "tls"}, Inbounds: []string{"socks"}, Ports: "80,443,1000-2000"}
 	if err := valid.Validate(); err != nil {
@@ -48,7 +75,7 @@ func TestConditionalRulesRenderWithoutBroadeningGeoOrServiceRules(t *testing.T) 
 		{ID: "missing-pack", Action: "direct", ServicePacks: []string{"cn-banks"}, Ports: "8080"},
 		{ID: "domain-ip", Action: "direct", Domains: []string{"example.com"}, CIDRs: []string{"203.0.113.0/24"}, Protocols: []string{"tls"}},
 	}}
-	got := appendPolicyExceptions(nil, policy, []string{"resproxy-transparent", "resproxy-transparent6", "resproxy-socks"})
+	got := appendPolicyExceptions(nil, policy, []string{"resproxy-transparent", "resproxy-transparent6", "resproxy-socks"}, nil)
 	if len(got) != 3 {
 		t.Fatalf("not-ready data emitted a blanket rule: %+v", got)
 	}
@@ -69,7 +96,7 @@ func TestConditionalRulesRenderWithoutBroadeningGeoOrServiceRules(t *testing.T) 
 
 func TestCustomConditionKeepsRouteDeviceScope(t *testing.T) {
 	policy := BasePolicy{ID: "device", SourceCIDRs: []string{"192.168.1.2/32"}, Rules: []RouteRule{{ID: "https", Name: "HTTPS", Action: "direct", Ports: "443"}}}
-	got := appendPolicyExceptions(nil, policy, []string{"resproxy-transparent"})
+	got := appendPolicyExceptions(nil, policy, []string{"resproxy-transparent"}, nil)
 	if len(got) != 1 || !reflect.DeepEqual(got[0].(map[string]any)["sourceIP"], policy.SourceCIDRs) {
 		t.Fatalf("rule escaped route devices: %+v", got)
 	}

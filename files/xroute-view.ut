@@ -1,0 +1,16 @@
+{%
+	const luci = dispatcher;
+	const package_stamp = pkgs_update_time;
+
+	// Retain the theme and LuCI translation format. Only XRoute views use
+	// the cacheable URL; a package update invalidates its previous catalogue.
+	include('view', {
+		view: '@XROUTE_LUCI_NAMESPACE@/workspace',
+		css: '#tabmenu { display: none !important; }',
+		dispatcher: proto({
+			build_url: (...parts) => (parts[0] == 'admin/translations' && length(parts) == 2)
+				? `${luci.build_url('admin/services/resproxy/translations', parts[1])}?v=@XROUTE_LUCI_NAMESPACE@-${package_stamp}`
+				: luci.build_url(...parts)
+		}, luci)
+	});
+%}

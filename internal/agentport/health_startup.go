@@ -56,7 +56,7 @@ func (controller *healthController) restoreWarmSelections(now time.Time, pool he
 			continue
 		}
 		ensureHealthMaps(item)
-		actual, err := controller.runtime.Current(id)
+		actual, err := controller.currentNode(id)
 		// Hot membership edits retain a live old handler until its replacement
 		// is proven. Only a blocked core needs startup restoration here.
 		if err != nil || actual != "block" || (item.Selected == "block" && !restorableWorkingSelection(pool.HealthPolicies[id], item)) {
@@ -77,7 +77,7 @@ func (controller *healthController) restoreWarmSelections(now time.Time, pool he
 	var failures []error
 	for _, id := range warm {
 		item, contract := controller.state[id], pool.HealthPolicies[id]
-		actual, err := controller.runtime.Current(id)
+		actual, err := controller.currentNode(id)
 		if err == nil && actual == "block" && restorableWorkingSelection(contract, item) {
 			saved := savedWorkingSelection(item).Selected
 			evidence := controller.probeAvailability(id, saved, availabilityProbeRequest{})
@@ -95,9 +95,9 @@ func (controller *healthController) restoreWarmSelections(now time.Time, pool he
 			if evidence.LocalFailure {
 				err = errProbeSelectorUnavailable
 			} else if evidence.OK {
-				err = controller.runtime.Select(id, saved)
+				err = controller.selectNode(id, saved)
 				if err == nil {
-					actual, err = controller.runtime.Current(id)
+					actual, err = controller.currentNode(id)
 				}
 				if err == nil && actual != saved {
 					err = errors.New("restored selector readback differs")
