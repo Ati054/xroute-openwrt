@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -101,6 +103,42 @@ func TestDNSMasqExistingDefaultUpstreamIsRestored(t *testing.T) {
 		t.Fatal("previous upstream not restored")
 	}
 }
+func TestDNSMasqHandoffTakesOverRootUpstreamsAndPreservesSplitDNS(t *testing.T) {
+	original := []string{
+		"/#/192.0.2.1", "/*/192.0.2.2", "/./2001:db8::1#54",
+		"/corp/#/192.0.2.3", "/corp/192.0.2.3", "/./lab/intra/192.0.2.4",
+		"//192.0.2.5", "/intra/#", "/local/", "/*.example/192.0.2.6",
+	}
+	active := []string{
+		"127.0.0.1#1053", "/corp/192.0.2.3", "/lab/intra/192.0.2.4",
+		"//192.0.2.5", "/intra/#", "/local/", "/*.example/192.0.2.6",
+	}
+	values := map[string]string{"server": strings.Join(original, " "), "noresolv": "0"}
+	check := func(want []string) {
+		t.Helper()
+		got := strings.Fields(values["server"])
+		want = slices.Clone(want)
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("server entries %q, want %q", got, want)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "handoff.json")
+	ops, _ := fakeDNSMasqOps(values, nil)
+	if err := acquireDNSMasqHandoff(path, 1053, ops); err != nil {
+		t.Fatal(err)
+	}
+	check(active)
+	if err := restoreDNSMasqHandoff(path, ops); err != nil {
+		t.Fatal(err)
+	}
+	check(original)
+	if values["noresolv"] != "0" {
+		t.Fatal("original noresolv setting was lost")
+	}
+}
+
 func TestDNSMasqMultiInstanceDoesNotChangeGuestResolver(t *testing.T) {
 	root := map[string]map[string]string{
 		"first":  {"interface": "lan", "server": "1.1.1.1"},
@@ -126,6 +164,74 @@ func TestDNSMasqMultiInstanceDoesNotChangeGuestResolver(t *testing.T) {
 		t.Fatal("multi-instance restoration wrong")
 	}
 }
+func TestDNSMasqHandoffAddressBoundInstances(t *testing.T) {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var device string
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagLoopback != 0 {
+			device = iface.Name
+			break
+		}
+	}
+	if device == "" {
+		t.Fatal("missing loopback test device")
+	}
+	// Use a real local interface so primary acquisition exercises address
+	// discovery as it would on the OpenWrt LAN bridge.
+	sections := []string{"lan4", "lan6", "mixed", "guest", "excluded", "otherZone", "sameSubnet"}
+	values := map[string]map[string]string{
+		"lan4":       {"listen_address": "127.0.0.1"},
+		"lan6":       {"listen_address": "::1"},
+		"mixed":      {"interface": "guest", "listen_address": "192.0.2.1,127.0.0.1"},
+		"guest":      {"listen_address": "192.0.2.1 fd00::1"},
+		"excluded":   {"notinterface": "lan", "listen_address": "127.0.0.1"},
+		"otherZone":  {"listen_address": "::1%guest"},
+		"sameSubnet": {"listen_address": "127.0.0.99"},
+	}
+	top, _ := fakeDNSMasqOps(values["lan4"], nil)
+	top.LANInterface = device
+	top.sections = func() ([]string, error) { return sections, nil }
+	top.scoped = func(name string) dnsmasqHandoffOps {
+		scoped, _ := fakeDNSMasqOps(values[name], nil)
+		return scoped
+	}
+	const upstream = "192.0.2.53"
+	for _, row := range values {
+		row["server"] = upstream
+	}
+	path := filepath.Join(t.TempDir(), "handoff.json")
+	if err := acquireDNSMasqHandoff(path, 1053, top); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range sections {
+		expected := upstream
+		if name == "lan4" || name == "lan6" || name == "mixed" {
+			expected = "127.0.0.1#1053"
+		}
+		if got := values[name]["server"]; got != expected {
+			t.Errorf("%s: got %q, want %q", name, got, expected)
+		}
+	}
+	if err := restoreDNSMasqHandoff(path, top); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range sections {
+		if values[name]["server"] != upstream || values[name]["noresolv"] != "" {
+			t.Errorf("restore %s: %v", name, values[name])
+		}
+	}
+	top.LANInterface = "missing-xroute-device"
+	if err := acquireDNSMasqHandoff(path, 1053, top); err == nil {
+		t.Fatal("accepted unverifiable LAN address ownership")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected handoff marker after failed discovery: %v", err)
+	}
+}
+
 func TestDNSMasqRetryRestartsEvenAfterConfigurationWasRestored(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "handoff.json")
 	values := map[string]string{}
@@ -280,6 +386,33 @@ func TestDNSMasqOrphanRepairRetriesFailedRestart(t *testing.T) {
 	}
 	if attempts != 2 || values["server"] != "/office/192.0.2.53" || values["noresolv"] != "" {
 		t.Fatal("orphan runtime not repaired")
+	}
+}
+func TestDNSMasqOrphanRepairOnlyTouchesLANInstances(t *testing.T) {
+	const local = "127.0.0.1#1053"
+	rows := map[string]map[string]string{
+		"lan":      {"interface": "br-custom", "server": local, "noresolv": "1"},
+		"guest":    {"interface": "guest", "server": local, "noresolv": "1"},
+		"excluded": {"notinterface": "guest br-custom", "server": local, "noresolv": "1"},
+		"disabled": {"interface": "lan", "port": "0", "server": local, "noresolv": "1"},
+		"address":  {"listen_address": "192.0.2.99", "server": local, "noresolv": "1"},
+	}
+	ops, _ := fakeDNSMasqOps(rows["lan"], nil)
+	ops.OwnPort = 1053
+	ops.sections = func() ([]string, error) { return []string{"address", "guest", "disabled", "excluded", "lan"}, nil }
+	ops.scoped = func(n string) dnsmasqHandoffOps { result, _ := fakeDNSMasqOps(rows[n], nil); return result }
+	reads := 0
+	ops.readLANDevice = func() (string, error) { reads++; return "br-custom", nil }
+	if err := restoreDNSMasqHandoff(filepath.Join(t.TempDir(), "marker.json"), ops); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 1 || rows["lan"]["server"] != "" || rows["lan"]["noresolv"] != "" {
+		t.Fatalf("LAN cleanup: %v, device reads: %d", rows["lan"], reads)
+	}
+	for _, name := range []string{"guest", "disabled", "excluded", "address"} {
+		if rows[name]["server"] != local || rows[name]["noresolv"] != "1" {
+			t.Errorf("changed unrelated section %s: %v", name, rows[name])
+		}
 	}
 }
 func TestDNSMasqRecoveryIsArmedBeforeMutation(t *testing.T) {

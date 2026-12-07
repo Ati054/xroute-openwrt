@@ -95,7 +95,14 @@ reap_dead_worker_locked() {
  for cache in "$state"/dependencies.*; do
   [ -d "$cache" ] && [ ! -L "$cache" ] && rm -rf "$cache"
  done
- echo 'Update worker stopped; retry the update' > "$state/remote.log"
+ local message='Update worker stopped; retry the update'
+ case "$(cat "$phase" 2>/dev/null || :)" in
+  installing|activating)
+   if [ -s "$state/version" ]; then message='Update worker stopped after package installation; retry activation'; fi
+   printf '%s\n' "$message" >> "$state/install.log"
+   ;;
+ esac
+ printf '%s\n' "$message" > "$state/remote.log"
  echo failed > "$remote_phase"; write_phase failed
  clear_worker_state
 }
@@ -369,6 +376,14 @@ ready() {
 finish_install() {
  result=$?
  trap - EXIT
+ # A signal may run the exit trap before native_install closes the parent's
+ # descriptor. Wait for its surviving transaction before touching staging.
+ if [ "/proc/$$/fd/8" -ef "$state/reaper.lock" ]; then
+  exec 8>&-
+  exec 9>"$state/reaper.lock"
+  flock -x 9 || exit 1
+  update_transition_held=yes
+ fi
  # Recovery must no longer look like APK activation: otherwise the init
  # script deliberately suppresses the old service's restart.
  if [ "$result" -ne 0 ]; then write_phase failed; fi
@@ -396,6 +411,27 @@ finish_install() {
  rm -f "$staged" "$runner" "$state/inspected-sha256"
  release_lock
  exit "$result"
+}
+
+native_install() {
+ local result=0
+ exec 8>"$state/reaper.lock"
+ flock -x 8 || die "Cannot guard the package transaction"
+ # The parent took the transition lock before forking us. Keep it through
+ # the real package transaction even if that parent dies. Package scripts
+ # may spawn services, so do not pass the locked descriptor to them.
+ (
+  trap - EXIT HUP INT TERM
+  (
+   exec 8>&-
+   exec env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin RESPROXY_KEEP_CAPTURE=1 "$@"
+  ) || die "Package installation failed; previous package is not retained"
+  [ "$(installed_field version)" = "$archive_version" ] || die "Installed package version differs from selected package"
+  printf '%s\n' "$archive_version" > "$state/version.next" && mv -f "$state/version.next" "$state/version" || exit 1
+  restore_autostart 8>&- || die "Package installed, but cannot restore service autostart"
+ ) || result=$?
+ exec 8>&-
+ return "$result"
 }
 
 install() {
@@ -432,19 +468,13 @@ install() {
   set -- /usr/bin/apk "$@"
  fi
  note "installing verified package without fetching dependencies"
- if ! env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin RESPROXY_KEEP_CAPTURE=1 "$@"; then
+ if ! native_install "$@"; then
   write_phase failed
-  die "Package installation failed; previous package is not retained"
+  exit 1
  fi
  package_installed=yes
-	if [ "$(installed_field version)" != "$archive_version" ]; then
-		write_phase failed
-		die "Installed package version differs from selected package"
-	fi
- printf '%s\n' "$archive_version" > "$state/version"
  # Release installation-only RAM before activating the new version.
  clear_dependency_cache
- restore_autostart || die "Package installed, but cannot restore service autostart"
  printf '%s\n' "$archive_version" > "$state/status-version"
  expected_version=$archive_version
  activate

@@ -53,6 +53,8 @@ Keep the router powered during an update. The updater requires enough free flash
 
 XRoute supports **OpenWrt 25.12 (APK)** and **OpenWrt 24.10 (IPK)** on ARM64 and x86_64. Check your package architecture in `/etc/apk/arch` on 25.12 or with `opkg print-architecture` on 24.10.
 
+Disable software and hardware flow offloading under Network → Firewall in OpenWrt before enabling XRoute routing. Accelerated connections can bypass policy routing. XRoute checks for configured acceleration and active flowtables before activating LAN capture.
+
 At least 256 MB RAM is recommended. Available flash space depends on the firmware; the installer checks it before installation.
 
 | Architecture | Build |

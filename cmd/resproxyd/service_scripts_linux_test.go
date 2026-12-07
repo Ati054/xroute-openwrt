@@ -58,17 +58,59 @@ func TestBootRestoresScopedSourcePolicyWithoutAbortingBoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, result := range []string{"0", "1"} {
+	for _, test := range []struct{ enabled, result string }{{"0", "0"}, {"0", "1"}, {"1", "0"}} {
 		path := filepath.Join(t.TempDir(), "boot.sh")
-		harness := "mock_daemon() { echo daemon:$*; return " + result + "; }\nlogger() { echo logged; }\n"
-		script := strings.ReplaceAll(string(body), "/usr/bin/resproxyd", "mock_daemon")
+		harness := "mock_daemon() { echo daemon:$*; return " + test.result + "; }\nlogger() { echo logged; }\nmock_init() { return " + test.enabled + "; }\n"
+		script := strings.NewReplacer("/usr/bin/resproxyd", "mock_daemon", "/etc/init.d/resproxy enabled", "mock_init enabled").Replace(string(body))
 		if err := os.WriteFile(path, []byte(harness+script+"\nstart\necho BOOT_CONTINUED\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		out, err := exec.Command("sh", path).CombinedOutput()
-		if err != nil || !strings.Contains(string(out), "daemon:capture-bootstrap") || !strings.Contains(string(out), "BOOT_CONTINUED") || strings.Contains(string(out), "daemon:capture-protect") {
+		if err != nil || strings.Contains(string(out), "daemon:capture-bootstrap") != (test.enabled == "0") ||
+			!strings.Contains(string(out), "BOOT_CONTINUED") || strings.Contains(string(out), "daemon:capture-protect") {
 			t.Fatalf("boot did not use nonblocking scoped recovery: %v %s", err, out)
 		}
+	}
+}
+
+func TestDisabledRestartReleasesFirewallEvenIfDNSRestoreFails(t *testing.T) {
+	body, err := os.ReadFile("../../files/resproxy.init")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := strings.NewReplacer(". /lib/functions.sh", "", "/usr/bin/resproxyd", "mock_daemon", "/var/run/resproxy/", dir+"/").Replace(string(body))
+	harness := `
+logger() { :; }
+mock_daemon() { echo "$1"; [ "$1" != dns-restore ]; }
+config_load() { :; }
+config_get() {
+ case "$2.$3" in
+  main.TYPE) eval "$1=main";;
+  main.enabled) eval "$1=${TEST_ENABLED:-}";;
+  main.route_enabled) eval "$1=invalid";;
+  *) return 1;;
+ esac
+}
+stop() { service_stopped; }
+start() { echo UnexpectedStart; }
+restart
+`
+	path := filepath.Join(dir, "disabled.sh")
+	if err := os.WriteFile(path, []byte("extra_command() { :; }\n"+script+harness), 0600); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.CommandContext(t.Context(), "sh", path)
+	command.Env = append(os.Environ(), "TEST_ENABLED=0")
+	out, err := command.CombinedOutput()
+	if err == nil || strings.TrimSpace(string(out)) != "dns-restore\ncapture-release" {
+		t.Fatalf("disabled restart did not finish capture cleanup and report DNS failure: %v, %s", err, out)
+	}
+	command = exec.CommandContext(t.Context(), "sh", path)
+	command.Env = append(os.Environ(), "TEST_ENABLED=")
+	out, err = command.CombinedOutput()
+	if err == nil || len(out) != 0 {
+		t.Fatalf("incomplete UCI was treated as explicit disable: %v, %s", err, out)
 	}
 }
 

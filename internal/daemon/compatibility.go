@@ -34,6 +34,20 @@ type compatibilityOps struct {
 // InspectCaptureCompatibility only checks transactions. It never installs
 // tables, changes dnsmasq, replaces firmware feeds or disables other services.
 func InspectCaptureCompatibility(ctx context.Context) CaptureCompatibility {
+	report := captureCompatibility(ctx)
+	if report.Supported {
+		err := checkCaptureFlowOffload(ctx)
+		check := CompatibilityCheck{Name: "flow_offloading", OK: err == nil}
+		if err != nil {
+			check.Detail = err.Error()
+			report.Supported = false
+		}
+		report.Checks = append(report.Checks, check)
+	}
+	return report
+}
+
+func captureCompatibility(ctx context.Context) CaptureCompatibility {
 	body, _ := os.ReadFile("/etc/openwrt_release")
 	report := inspectCaptureCompatibility(ctx, compatibilityOps{
 		lookup: exec.LookPath, release: body,
@@ -49,6 +63,16 @@ func InspectCaptureCompatibility(ctx context.Context) CaptureCompatibility {
 		}
 	}
 	return report
+}
+
+func checkCaptureFlowOffload(ctx context.Context) error {
+	probe, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	output, err := boundedCommand(probe, "/usr/libexec/resproxy-firewall", "check-offload").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("LAN capture flow offloading check: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return nil
 }
 
 func inspectCaptureCompatibility(ctx context.Context, ops compatibilityOps) CaptureCompatibility {
@@ -120,7 +144,7 @@ func inspectCaptureCompatibility(ctx context.Context, ops compatibilityOps) Capt
 }
 
 func requireCaptureCompatibility(ctx context.Context) error {
-	report := InspectCaptureCompatibility(ctx)
+	report := captureCompatibility(ctx)
 	if report.Supported {
 		return nil
 	}

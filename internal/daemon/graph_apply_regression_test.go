@@ -104,6 +104,44 @@ func TestGraphProfileEditStagesAReplacementBeforePublishing(t *testing.T) {
 	}
 }
 
+func TestGraphStartupCanonicalizesStoredProfileWithoutChangingRoutes(t *testing.T) {
+	paths, service, config, original, before := storedGraphForApply(t)
+	if config.Base.Policies[0].ProxyFailure != "" {
+		t.Fatal("expected the pre-upgrade encoding")
+	}
+	config.Base.Policies[0].ProxyFailure = "block"
+	candidate, requested, _, publication, err := prepareGraphStartup(t.Context(), service.Store, config, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer candidate.Close()
+	defer publication.Close()
+	after, err := candidate.Manifest()
+	if err != nil || after.Previous != original.StateID() || !reflect.DeepEqual(before.Routes, after.Routes) ||
+		!reflect.DeepEqual(before.Authorization, after.Authorization) || !reflect.DeepEqual(before.Capture, after.Capture) ||
+		!reflect.DeepEqual(before.PoolChoices, after.PoolChoices) {
+		t.Fatal("normalization changed the saved routing contract", err)
+	}
+	if _, err := publication.Publish(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	boot, active, _, err := graphStartup(t.Context(), service.Store, requested, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer boot.Close()
+	if active.Base.Policies[0].ProxyFailure != "block" || graphRoutingRequiresRestart(active, requested) {
+		t.Fatal("startup did not acknowledge the canonical configuration")
+	}
+	edit := active
+	edit.Base.Policies = slices.Clone(active.Base.Policies)
+	edit.Base.Policies[0].Rules = append(slices.Clone(active.Base.Policies[0].Rules),
+		xray.RouteRule{ID: "local-direct", Action: "direct", Domains: []string{"new.example"}})
+	if !graphRulesOnly(active, edit) {
+		t.Fatal("ordinary rule edits must remain eligible for live application after upgrade")
+	}
+}
+
 func TestOfflineImportWithStoredGraphKeepsNetworkAuthorization(t *testing.T) {
 	paths, service, config, original, before := storedGraphForApply(t)
 	config.Enabled = false

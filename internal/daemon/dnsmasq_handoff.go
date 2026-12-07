@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,11 +25,12 @@ type dnsmasqHandoffState struct {
 	Sections    []dnsmasqOwnedState `json:"sections,omitempty"`
 }
 type dnsmasqOwnedState struct {
-	Section         string   `json:"section"`
-	HadNoResolv     bool     `json:"had_noresolv"`
-	NoResolv        string   `json:"noresolv,omitempty"`
-	Server          string   `json:"server"`
-	RemovedDefaults []string `json:"removed_defaults,omitempty"`
+	Section           string   `json:"section"`
+	HadNoResolv       bool     `json:"had_noresolv"`
+	NoResolv          string   `json:"noresolv,omitempty"`
+	Server            string   `json:"server"`
+	RemovedDefaults   []string `json:"removed_defaults,omitempty"`
+	AddedConditionals []string `json:"added_conditionals,omitempty"`
 }
 type dnsmasqHandoffOps struct {
 	LANInterface string
@@ -40,6 +44,7 @@ type dnsmasqHandoffOps struct {
 	restart          func() error
 	sections         func() ([]string, error)
 	scoped           func(string) dnsmasqHandoffOps
+	readLANDevice    func() (string, error)
 }
 
 var dnsmasqSectionName = regexp.MustCompile(`^(?:[A-Za-z0-9_]{1,64}|@dnsmasq\[[0-9]{1,3}\])$`)
@@ -91,6 +96,14 @@ func systemDNSMasqOpsWithContext(parent context.Context) dnsmasqHandoffOps {
 	}
 
 	ops.ensureRecovery = ensureDNSBootRecovery
+	ops.readLANDevice = func() (string, error) {
+		device, err := run("uci", "-q", "get", "network.lan.device")
+		name := strings.TrimSpace(string(device))
+		if err == nil && name == "" {
+			return "", errors.New("cannot determine LAN device for DNS recovery")
+		}
+		return name, err
+	}
 	ops.scoped = scope
 	ops.sections = func() ([]string, error) {
 		data, err := run("uci", "-X", "show", "dhcp")
@@ -141,7 +154,7 @@ func validDNSMasqSections(names []string) error {
 	}
 	return nil
 }
-func servesLAN(ops dnsmasqHandoffOps, device string) (bool, error) {
+func servesLAN(ops dnsmasqHandoffOps, device string, markerlessRecovery bool) (bool, error) {
 	if device == "" {
 		device = "br-lan"
 	}
@@ -165,16 +178,74 @@ func servesLAN(ops dnsmasqHandoffOps, device string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if allowed == "" {
-		return true, nil
-	}
 	for _, name := range strings.Fields(allowed) {
 		if name == "lan" || name == device || name == "*" {
 			return true, nil
 		}
 	}
+	addresses, err := dnsmasqOptional(ops, "listen_address")
+	if err != nil || addresses == "" {
+		return err == nil && allowed == "", err
+	}
+	// A current LAN address is sufficient for takeover. After a lost marker
+	// and possible renumbering it is not proof of historical ownership.
+	if markerlessRecovery {
+		return false, nil
+	}
+	iface, err := net.InterfaceByName(device)
+	if err != nil {
+		return false, fmt.Errorf("resolve LAN interface %s for dnsmasq: %w", device, err)
+	}
+	assigned, err := iface.Addrs()
+	if err != nil {
+		return false, fmt.Errorf("read LAN addresses on %s for dnsmasq: %w", device, err)
+	}
+	for _, entry := range strings.Fields(strings.ReplaceAll(addresses, ",", " ")) {
+		listen, err := netip.ParseAddr(entry)
+		if err != nil || (listen.Zone() != "" && listen.Zone() != device) {
+			continue
+		}
+		for _, address := range assigned {
+			prefix, err := netip.ParsePrefix(address.String())
+			if err == nil && prefix.Addr().Unmap() == listen.WithZone("").Unmap() {
+				return true, nil
+			}
+		}
+	}
 	return false, nil
 }
+
+// A server can list several domains before the upstream address. Keep its
+// private domains during handoff even if the same entry also matches the root.
+func splitDNSMasqDefault(server string) (bool, string) {
+	if !strings.HasPrefix(server, "/") {
+		return true, ""
+	}
+	last := strings.LastIndexByte(server, '/')
+	if last == 0 {
+		return false, ""
+	}
+	domains, upstream := server[1:last], server[last+1:]
+	if upstream == "" || upstream == "#" {
+		return false, ""
+	}
+	names := strings.Split(domains, "/")
+	kept := make([]string, 0, len(names))
+	for _, name := range names {
+		if name == "#" || name == "*" || (name != "" && strings.Trim(name, ".") == "") {
+			continue
+		}
+		kept = append(kept, name)
+	}
+	if len(kept) == len(names) {
+		return false, ""
+	}
+	if len(kept) == 0 {
+		return true, ""
+	}
+	return true, "/" + strings.Join(kept, "/") + "/" + upstream
+}
+
 func prepareDNSMasq(section string, port int, ops dnsmasqHandoffOps) (dnsmasqOwnedState, error) {
 	noresolv, noErr := ops.get("noresolv")
 	if noErr != nil && !errors.Is(noErr, os.ErrNotExist) {
@@ -185,7 +256,8 @@ func prepareDNSMasq(section string, port int, ops dnsmasqHandoffOps) (dnsmasqOwn
 		return dnsmasqOwnedState{}, err
 	}
 	state := dnsmasqOwnedState{Section: section, HadNoResolv: noErr == nil, NoResolv: noresolv, Server: fmt.Sprintf("127.0.0.1#%d", port)}
-	for _, server := range strings.Fields(servers) {
+	entries := strings.Fields(servers)
+	for _, server := range entries {
 		if server == state.Server {
 			// A previous release changed DHCP but its ownership marker was lost.
 			// Never preserve our own dead forwarder as a user's upstream.
@@ -195,8 +267,11 @@ func prepareDNSMasq(section string, port int, ops dnsmasqHandoffOps) (dnsmasqOwn
 			}
 			continue
 		}
-		if !strings.HasPrefix(server, "/") {
+		if remove, conditional := splitDNSMasqDefault(server); remove {
 			state.RemovedDefaults = append(state.RemovedDefaults, server)
+			if conditional != "" && !slices.Contains(entries, conditional) && !slices.Contains(state.AddedConditionals, conditional) {
+				state.AddedConditionals = append(state.AddedConditionals, conditional)
+			}
 		}
 	}
 	return state, nil
@@ -237,7 +312,7 @@ func acquireDNSMasqHandoff(path string, port int, ops dnsmasqHandoffOps) error {
 	for _, name := range names {
 		scoped := scopeDNSMasq(ops, name)
 		if ops.sections != nil {
-			selected, err := servesLAN(scoped, ops.LANInterface)
+			selected, err := servesLAN(scoped, ops.LANInterface, false)
 			if err != nil {
 				return err
 			}
@@ -284,8 +359,10 @@ func acquireDNSMasqHandoff(path string, port int, ops dnsmasqHandoffOps) error {
 				return rollback(err)
 			}
 		}
-		if err := scoped.action("add_list", prefix+"server="+item.Server); err != nil {
-			return rollback(err)
+		for _, added := range append([]string{item.Server}, item.AddedConditionals...) {
+			if err := scoped.action("add_list", prefix+"server="+added); err != nil {
+				return rollback(err)
+			}
 		}
 	}
 	if err := ops.action("commit", "dhcp"); err != nil {
@@ -403,11 +480,13 @@ func restoreDNSMasqHandoff(path string, ops dnsmasqHandoffOps) error {
 		for _, v := range strings.Fields(servers) {
 			present[v] = true
 		}
-		if present[item.Server] {
-			if err := scoped.action("del_list", prefix+"server="+item.Server); err != nil {
-				return err
+		for _, added := range append([]string{item.Server}, item.AddedConditionals...) {
+			if present[added] {
+				if err := scoped.action("del_list", prefix+"server="+added); err != nil {
+					return err
+				}
+				changed = true
 			}
-			changed = true
 		}
 		for _, old := range item.RemovedDefaults {
 			if old != item.Server && !present[old] {

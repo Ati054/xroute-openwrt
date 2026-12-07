@@ -37,16 +37,25 @@ func newFirewallHarness(t *testing.T) firewallHarness {
 	script = strings.ReplaceAll(script, "/var/run/fw4.lock", filepath.Join(h.root, "fw4.lock"))
 	script = strings.ReplaceAll(script, "/sys/class/net/", filepath.Join(h.root, "net")+"/")
 	script = strings.ReplaceAll(script, "/usr/bin/resproxyd", filepath.Join(h.root, "bin/resproxyd"))
-	script = strings.Replace(script, "flock -x 9", "printf waiting > \"$TEST_STATE/waiting\"\nflock -x 9", 1)
+	script = strings.ReplaceAll(script, "flock -x 9", "printf waiting > \"$TEST_STATE/waiting\"\nflock -x 9")
 	write(h.script, script)
 	write(filepath.Join(h.state, "legacy4"), "")
 	write(filepath.Join(h.state, "legacy6"), "")
 	write(filepath.Join(h.root, "bin/fw4"), "#!/bin/sh\n[ \"${TEST_FW4_CHECK_FAIL:-0}\" = 0 ]\n")
+	write(filepath.Join(h.root, "bin/uci"), `#!/bin/sh
+[ "${TEST_UCI_FAIL:-0}" = 0 ] || exit 1
+printf "firewall.cfg01=defaults\nfirewall.cfg01.flow_offloading='%s'\nfirewall.cfg01.flow_offloading_hw='%s'\n" "${TEST_FW4_OFFLOAD:-0}" "${TEST_FW4_OFFLOAD_HW:-0}"
+`)
 	write(filepath.Join(h.root, "bin/ip"), `#!/bin/sh
 printf '%s\n' "$*" >> "$TEST_STATE/ip-actions"
 case "$1" in -4) family=4;; -6) family=6;; *) exit 1;; esac
 shift
+[ "$1" != -N ] || shift
+[ "$1" != -o ] || shift
 case "$*" in
+ 'route show table all type local')
+  [ "${TEST_STALE_LOCAL_ROUTE:-0}" = "$family" ] && echo 'local default dev lo table 20253 scope host'
+  ;;
  route\ show*) echo 'local default dev lo';;
  rule\ show*)
   [ ! -f "$TEST_STATE/legacy$family" ] || echo '10553: from all fwmark 0x5253 lookup 20253'
@@ -58,6 +67,7 @@ case "$*" in
   [ ! -f "$TEST_STATE/scoped$family" ] || exit 2
   touch "$TEST_STATE/scoped$family";;
  rule\ del*)
+  [ "${TEST_STALE_OWN_RULE:-0}" != "$family" ] || exit 1
   case "$*" in *'priority 10553') target="$TEST_STATE/legacy$family";;
    *'priority 10552') target="$TEST_STATE/scoped$family";; *) exit 2;; esac
   [ -f "$target" ] || exit 2
@@ -67,12 +77,24 @@ exit 0
 `)
 	write(filepath.Join(h.root, "bin/nft"), `#!/bin/sh
 case "$*" in
+ '-j list flowtables')
+  [ "${TEST_FLOWTABLE_QUERY_FAIL:-0}" = 0 ] || exit 1
+  if [ "${TEST_LIVE_FLOWTABLE:-0}" = 1 ]; then
+   echo '{"nftables":[{"flowtable":{"family":"inet","table":"fw4","name":"ft"}}]}'
+  else
+   echo '{"nftables":[{"metainfo":{"json_schema_version":1}}]}'
+  fi
+  exit 0;;
  'list tables')
   [ "${TEST_NFT_LIST_FAIL:-0}" = 0 ] || exit 1
   [ "${TEST_FW4:-0}" = 0 ] || echo 'table inet fw4'
+  [ -z "${TEST_CAPTURE_TABLE:-}" ] || echo "table $TEST_CAPTURE_TABLE"
   exit 0;;
  '-n -s -t -a list chain inet fw4 input')
   [ "${TEST_INPUT_FAIL:-0}" = 0 ] || exit 1
+  if [ "${TEST_DELIVERY_EXISTS:-0}" = 1 ]; then
+   echo 'meta mark 0x5253 meta l4proto { tcp, udp } socket transparent 1 counter accept comment "sb-gateway: TProxy delivery" # handle 42'
+  fi
   exit 0;;
 esac
 case "$1" in
@@ -80,6 +102,7 @@ case "$1" in
  -c) [ "${TEST_NFT_CHECK_FAIL:-0}" = 0 ]; exit $?;;
  -f)
   [ "${TEST_NFT_FAIL:-0}" = 0 ] || exit 1
+  cp "$2" "$TEST_STATE/last-batch" || exit 1
   if [ "${TEST_EXPECT_MARKERS:-0}" = 1 ];then
    test -e "$TEST_STATE/capture-protected.active" || exit 2
    test -e "$TEST_STATE/crash-fallback.active" || exit 3
@@ -114,6 +137,72 @@ case "$1" in
 esac
 `)
 	return h
+}
+
+func TestFirewallReleaseChecksOnlyOwnedNetworkState(t *testing.T) {
+	for _, env := range []string{
+		"TEST_CAPTURE_TABLE=ip resproxy", "TEST_CAPTURE_TABLE=ip6 resproxy6", "TEST_STALE_LOCAL_ROUTE=6", "TEST_STALE_OWN_RULE=4", "TEST_DELIVERY_EXISTS=1",
+	} {
+		t.Run(env, func(t *testing.T) {
+			h := newFirewallHarness(t)
+			if out, err := h.command("remove", "TEST_STALE_OWN_RULE=0").CombinedOutput(); err != nil {
+				t.Fatalf("initial removal: %v: %s", err, out)
+			}
+			if env == "TEST_STALE_OWN_RULE=4" {
+				if err := os.WriteFile(filepath.Join(h.state, "scoped4"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if out, err := h.command("remove", env).CombinedOutput(); err == nil {
+					t.Fatalf("partial removal reported success: %s", out)
+				}
+			}
+			if out, err := h.command("verify-released", "TEST_FW4=1", env).CombinedOutput(); err == nil {
+				t.Fatalf("stale state reported released: %s", out)
+			}
+		})
+	}
+	h := newFirewallHarness(t)
+	if out, err := h.command("remove").CombinedOutput(); err != nil {
+		t.Fatalf("removal: %v: %s", err, out)
+	}
+	if out, err := h.command("verify-released", "TEST_FW4=1", "TEST_CAPTURE_TABLE=ip resproxy_test").CombinedOutput(); err != nil {
+		t.Fatalf("unrelated rules prevented confirmation: %v: %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(h.state, "firewall.nft"), []byte("rules pending reinstallation"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := h.command("verify-released").CombinedOutput(); err == nil {
+		t.Fatalf("a pending include reported released: %s", out)
+	}
+}
+
+func TestFlowOffloadingBlocksActiveCaptureBeforeChangingRules(t *testing.T) {
+	for _, scenario := range []struct {
+		label, env string
+		block      bool
+	}{
+		{"hardware flag with software off", "TEST_FW4_OFFLOAD_HW=1", false},
+		{"software configured", "TEST_FW4_OFFLOAD=1", true},
+		{"stock boolean alias", "TEST_FW4_OFFLOAD=yes", true},
+		{"flowtable already loaded", "TEST_LIVE_FLOWTABLE=1", true},
+		{"nft inspection failed", "TEST_FLOWTABLE_QUERY_FAIL=1", true},
+		{"uci inspection failed", "TEST_UCI_FAIL=1", true},
+	} {
+		t.Run(scenario.label, func(t *testing.T) {
+			h := newFirewallHarness(t)
+			for _, action := range []string{"check-offload", "ready"} {
+				if output, err := h.command(action, scenario.env).CombinedOutput(); (err != nil) != scenario.block {
+					t.Fatalf("%s: block=%v, got %v\n%s", action, scenario.block, err, output)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(h.state, "ip-actions")); scenario.block && !os.IsNotExist(err) {
+				t.Fatalf("rejected activation reached the kernel: %v", err)
+			}
+			if output, err := h.command("remove", scenario.env).CombinedOutput(); err != nil {
+				t.Fatalf("offloading must not prevent release: %v\n%s", err, output)
+			}
+		})
+	}
 }
 
 func TestScopedPolicyRuleMigrationCommitsBeforeRetiringLegacy(t *testing.T) {
@@ -193,11 +282,58 @@ func TestAcknowledgedFirewallRestoreValidatesItsOwnBatch(t *testing.T) {
 				}
 			} else {
 				live, err := os.ReadFile(filepath.Join(h.state, "kernel"))
-				if err != nil || string(live) != string(body) || !strings.HasSuffix(string(body), "\napply\n") {
+				if err != nil || !strings.HasSuffix(string(live), "\napply\n") || string(body) != string(live)+testDeliveryRule+"\n" {
 					t.Fatalf("invalid restore state: include=%q live=%q err=%v", body, live, err)
 				}
 			}
 		})
+	}
+}
+
+const testDeliveryRule = `insert rule inet fw4 input meta mark 0x5253 meta l4proto { tcp, udp } socket transparent 1 counter accept comment "sb-gateway: TProxy delivery"`
+
+func TestFirewallReloadDeliveryFollowsCommittedCapture(t *testing.T) {
+	static, err := os.ReadFile("../../files/resproxy-fw4.nft")
+	if err != nil || strings.Contains(string(static), "insert rule") || !strings.Contains(string(static), `include "/var/run/resproxy/firewall*.nft"`) {
+		t.Fatalf("unexpected unconditional firewall commands: %q, %v", static, err)
+	}
+	h := newFirewallHarness(t)
+	for _, step := range []struct {
+		action   string
+		present  bool // The input chain already owns a delivery rule.
+		fail     bool
+		wantRule bool // The saved fw4 snapshot must reinstall the rule.
+	}{
+		{"ready", false, false, true},
+		{"restore", true, false, true},
+		{"remove", true, true, true},
+		{"transition", true, false, false},
+		{"restore", false, false, false},
+		{"ready", false, false, true},
+		{"remove", true, false, false},
+	} {
+		env := []string{"TEST_FW4=1"}
+		if step.present {
+			env = append(env, "TEST_DELIVERY_EXISTS=1")
+		}
+		if step.fail {
+			env = append(env, "TEST_NFT_FAIL=1")
+		}
+		output, err := h.command(step.action, env...).CombinedOutput()
+		if (err != nil) != step.fail {
+			t.Fatalf("%s failure=%v: %v %s", step.action, step.fail, err, output)
+		}
+		saved, err := os.ReadFile(filepath.Join(h.state, "firewall.nft"))
+		if err != nil || strings.Count(string(saved), testDeliveryRule) > 1 || strings.Contains(string(saved), testDeliveryRule) != step.wantRule {
+			t.Fatalf("%s saved unexpected delivery rule: %q, %v", step.action, saved, err)
+		}
+		if !step.fail {
+			batch, err := os.ReadFile(filepath.Join(h.state, "last-batch"))
+			if err != nil || strings.Contains(string(batch), testDeliveryRule) != (step.wantRule && !step.present) ||
+				strings.Contains(string(batch), "delete rule inet fw4 input handle 42") != (!step.wantRule && step.present) {
+				t.Fatalf("%s modified the wrong live delivery rule: %q, %v", step.action, batch, err)
+			}
+		}
 	}
 }
 

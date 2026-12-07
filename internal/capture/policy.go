@@ -206,8 +206,9 @@ func render(iface string, port, dnsPort int, policy Policy, emergency []Emergenc
 				custom = append(custom, value)
 			}
 		}
-		// DNS remains a separate managed service. Explicit destination exceptions
-		// also bypass its port-53 redirect. Direct/block IPv6 never redirects DNS.
+		// Local resolver policy is independent of blocking external IPv6.
+		// Explicit destination exceptions bypass the external port-53 redirect.
+		redirectExternalDNS := !v6 || normalized.IPv6Mode == "proxy"
 		b.WriteString("\tchain dns_prerouting {\n\t\ttype nat hook prerouting priority dstnat - 1; policy accept;\n")
 		sourceGuard()
 		if v6 {
@@ -216,7 +217,7 @@ func render(iface string, port, dnsPort int, policy Policy, emergency []Emergenc
 			fmt.Fprintf(&b, "\t\tiifname %q ip daddr 224.0.0.0/4 return\n", iface)
 			fmt.Fprintf(&b, "\t\tiifname %q fib daddr type broadcast return\n", iface)
 		}
-		if emergency != nil && (!v6 || normalized.IPv6Mode == "proxy") {
+		if emergency != nil && redirectExternalDNS {
 			// Router DNS remains source-protected even inside a private IP exception.
 			emergencyRules(&b, iface, addr, emergency, true, true)
 			tunnelBypass(&b)
@@ -224,7 +225,7 @@ func render(iface string, port, dnsPort int, policy Policy, emergency []Emergenc
 				fmt.Fprintf(&b, "\t\tiifname %q %s daddr { %s } return\n", iface, addr, strings.Join(custom, ", "))
 			}
 			emergencyRules(&b, iface, addr, emergency, true, false)
-		} else if !v6 || normalized.IPv6Mode == "proxy" {
+		} else if emergency == nil && (!v6 || normalized.IPv6Mode != "direct") {
 			// The router's DNS listener remains managed even when a private range
 			// is direct. Otherwise the default private ranges disable LAN DNS.
 			if dnsPort != 0 {
@@ -237,18 +238,20 @@ func render(iface string, port, dnsPort int, policy Policy, emergency []Emergenc
 					fmt.Fprintf(&b, "\t\tiifname %q fib daddr type local %s dport 53 redirect to :%d\n", iface, proto, dnsPort)
 				}
 			}
-			tunnelBypass(&b)
-			if len(custom) > 0 {
-				fmt.Fprintf(&b, "\t\tiifname %q %s daddr { %s } return\n", iface, addr, strings.Join(custom, ", "))
-			}
-			if dnsPort != 0 && !normalized.ProtocolDNS {
-				for _, scope := range scopes {
-					for _, match := range scope.matches(iface, addr) {
-						fmt.Fprintf(&b, "%s meta l4proto { tcp, udp } th dport 53 redirect to :%d\n", match, scope.DNSPort)
-					}
+			if redirectExternalDNS {
+				tunnelBypass(&b)
+				if len(custom) > 0 {
+					fmt.Fprintf(&b, "\t\tiifname %q %s daddr { %s } return\n", iface, addr, strings.Join(custom, ", "))
 				}
-				for _, proto := range []string{"udp", "tcp"} {
-					fmt.Fprintf(&b, "\t\tiifname %q %s dport 53 redirect to :%d\n", iface, proto, dnsPort)
+				if dnsPort != 0 && !normalized.ProtocolDNS {
+					for _, scope := range scopes {
+						for _, match := range scope.matches(iface, addr) {
+							fmt.Fprintf(&b, "%s meta l4proto { tcp, udp } th dport 53 redirect to :%d\n", match, scope.DNSPort)
+						}
+					}
+					for _, proto := range []string{"udp", "tcp"} {
+						fmt.Fprintf(&b, "\t\tiifname %q %s dport 53 redirect to :%d\n", iface, proto, dnsPort)
+					}
 				}
 			}
 		}
@@ -384,7 +387,15 @@ func render(iface string, port, dnsPort int, policy Policy, emergency []Emergenc
 			}
 			fmt.Fprintf(&b, "\t\tiifname %q meta l4proto { tcp, udp } th dport { %s } counter drop\n", iface, scopedPorts)
 		}
-		b.WriteString("\t}\n}\n")
+		b.WriteString("\t}\n")
+		if emergency == nil && (!v6 || normalized.IPv6Mode == "proxy") {
+			// A TPROXY-marked packet belongs to a local socket even if the kernel
+			// policy route disappears before netifd restores it.
+			b.WriteString("\tchain forward {\n\t\ttype filter hook forward priority filter - 1; policy accept;\n")
+			fmt.Fprintf(&b, "\t\tiifname %q meta mark 0x5253 meta l4proto { tcp, udp } counter drop\n", iface)
+			b.WriteString("\t}\n")
+		}
+		b.WriteString("}\n")
 	}
 	return b.String(), nil
 }

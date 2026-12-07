@@ -167,6 +167,17 @@ func rollbackStartupNetwork(paths Paths, stage string) error {
 	return err
 }
 
+func startupNetworkOwned(paths Paths) bool {
+	for _, path := range []string{protectionFile(paths), crashFallbackFile(paths), startupFailureFile(paths),
+		bridgeStatePath(paths), dnsHandoffFile(paths), dnsmasqHandoffFile(paths)} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	rules, err := os.Stat(filepath.Join(paths.RunRoot, "firewall.nft"))
+	return err == nil && rules.Size() > 0 || err != nil && !errors.Is(err, os.ErrNotExist)
+}
+
 // A malformed UCI snapshot fails before Run. Recover its early init guard too,
 // but never tear down a different live daemon's network.
 func RollbackStartup(paths Paths) error {
@@ -175,9 +186,7 @@ func RollbackStartup(paths Paths) error {
 		return err
 	}
 	defer lock.Close()
-	rules, _ := os.Stat(filepath.Join(paths.RunRoot, "firewall.nft"))
-	_, bridgeErr := os.Stat(bridgeStatePath(paths))
-	if !ProtectionActive(paths) && !CrashFallbackActive(paths) && !StartupFailed(paths) && errors.Is(bridgeErr, os.ErrNotExist) && (rules == nil || rules.Size() == 0) {
+	if !startupNetworkOwned(paths) {
 		return nil
 	}
 	return rollbackStartupNetwork(paths, "configuration")

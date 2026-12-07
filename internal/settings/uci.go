@@ -635,6 +635,9 @@ func readUCI(ctx context.Context, get Getter) (Config, error) {
 		if err != nil {
 			return Config{}, err
 		}
+		// An explicit choice and the same inherited choice have the same
+		// runtime policy. Keep the distinction in UCI for the next parse.
+		basePolicy.ProxyFailure = outage
 		for i := range basePolicy.Rules {
 			rule := &basePolicy.Rules[i]
 			if rule.PoolID == "" {

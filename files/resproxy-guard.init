@@ -5,6 +5,9 @@ START=18
 STOP=89
 start() {
  [ "${RESPROXY_KEEP_CAPTURE:-0}" != 1 ] || return 0
+ # The guard is installed separately so it can run before netifd. Honor
+ # OpenWrt's startup switch for the service that would own these rules.
+ /etc/init.d/resproxy enabled || return 0
  /usr/bin/resproxyd capture-bootstrap || logger -t resproxy 'could not restore configured startup source policy'
 }
 stop() { :; }

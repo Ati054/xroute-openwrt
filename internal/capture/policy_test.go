@@ -47,7 +47,7 @@ func TestModesAndPrecedence(t *testing.T) {
 				t.Fatal("direct mode intercepts IPv6")
 			}
 		case "block":
-			if strings.Contains(v6, "tproxy") || strings.Contains(v6, "redirect") || !strings.Contains(v6, "2001:db8::4") ||
+			if strings.Contains(v6, "tproxy") || !strings.Contains(v6, "2001:db8::4") ||
 				!strings.Contains(v6, "fc00::/7") || !strings.Contains(v6, "fib daddr oifname") || !strings.Contains(v6, "counter drop") {
 				t.Fatal("IPv6 block does not preserve direct exceptions")
 			}
@@ -58,10 +58,68 @@ func TestModesAndPrecedence(t *testing.T) {
 	}
 }
 
+func TestIPv6BlockRetainsManagedRouterDNSProfile(t *testing.T) {
+	policy := Policy{
+		IPv6Mode: "block",
+		SourceScopes: []SourceScope{{
+			SourceMACs: []string{"02:00:00:00:00:01"}, DNSPort: 19101, TrafficPort: 20001,
+		}},
+	}
+	body, err := Render("br-lan", 12345, 1053, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, v6, _ := strings.Cut(body, "table ip6 resproxy6 {")
+	var redirects []string
+	for _, line := range strings.Split(v6, "\n") {
+		if strings.Contains(line, "redirect to") {
+			redirects = append(redirects, line)
+			if !strings.Contains(line, "fib daddr type local") {
+				t.Fatalf("IPv6 block intercepted external DNS: %s", line)
+			}
+		}
+	}
+	if len(redirects) != 3 || !strings.Contains(redirects[0], "02:00:00:00:00:01") ||
+		!strings.HasSuffix(redirects[0], "redirect to :19101") {
+		t.Fatalf("IPv6 router DNS lost its source-specific listener: %v", redirects)
+	}
+	body, err = Render("br-lan", 12345, 0, policy)
+	if err != nil || strings.Contains(body, "redirect to") {
+		t.Fatalf("IPv6 block changed system DNS: %v", err)
+	}
+}
+
 func TestOverlappingExceptions(t *testing.T) {
 	policy, err := New("proxy", []string{"203.0.113.4", "203.0.113.0/25", "203.0.113.0/24", "203.0.113.5/32", "2001:db8::/64", "2001:db8::1"})
 	if err != nil || strings.Join(policy.DirectIPs, " ") != "203.0.113.0/24 2001:db8::/64" {
 		t.Fatalf("overlapping nft intervals: %+v %v", policy, err)
+	}
+}
+
+func TestMarkedTrafficCannotBeForwardedWithoutLocalPolicyRoute(t *testing.T) {
+	const guard = "\tchain forward {\n\t\ttype filter hook forward priority filter - 1; policy accept;\n" +
+		"\t\tiifname \"br-guest\" meta mark 0x5253 meta l4proto { tcp, udp } counter drop\n\t}\n"
+	for _, mode := range []string{"proxy", "direct", "block"} {
+		p, err := New(mode, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.ProtocolDNS = true
+		body, err := Render("br-guest", 12345, 1053, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v4, v6, ok := strings.Cut(body, "add table ip6 resproxy6")
+		if !ok || !strings.Contains(v4, guard) || strings.Contains(v6, guard) != (mode == "proxy") {
+			t.Fatalf("forward guard does not follow active TPROXY families in IPv6 mode %s", mode)
+		}
+		emergency, err := RenderEmergency("br-guest", 12345, p, []EmergencyPolicy{{AllowWAN: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(emergency, "hook forward") {
+			t.Fatalf("emergency mode %s still applies the active capture forward guard", mode)
+		}
 	}
 }
 

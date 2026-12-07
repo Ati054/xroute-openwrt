@@ -23,8 +23,14 @@ load_enable_flags() {
 	if config_load resproxy; then
 		config_get section_type main TYPE
 		if [ -n "$section_type" ]; then
-			config_get enabled main enabled 0
+			config_get enabled main enabled
 			config_get route_enabled main route_enabled 0
+			# An explicit service stop does not depend on a valid routing flag.
+			case "$enabled:$route_enabled" in
+				0:0|0:1) ;;
+				0:*) route_enabled=0 ;;
+			esac
+			enabled=${enabled:-0}
 			case "$enabled:$route_enabled" in
 				0:0|0:1|1:0|1:1)
 					if [ -n "${RESPROXY_ACTIVATING_FLAGS:-}" ]; then
@@ -42,6 +48,19 @@ load_enable_flags() {
 	return 1
 }
 
+restore_service_dns() {
+	/usr/bin/resproxyd dns-restore && return 0
+	logger -t resproxy 'DNS handoff restore failed'
+	return 1
+}
+
+release_service_network() {
+	local result=0
+	restore_service_dns || result=1
+	/usr/bin/resproxyd capture-release || result=1
+	return "$result"
+}
+
 start_service() {
 	resproxy_update_in_phase installing && return 0
 	[ -e /etc/resproxy/.route-schema-v5 ] || /usr/bin/resproxyd migrate-routes ||
@@ -49,9 +68,8 @@ start_service() {
 	local enabled route_enabled
 	load_enable_flags || return 1
 	if [ "$enabled" != "1" ]; then
-		/usr/bin/resproxyd capture-release || return 1
-		/usr/bin/resproxyd dns-restore || logger -t resproxy 'DNS handoff restore failed'
-		return 0
+		release_service_network
+		return "$?"
 	fi
 
 	if [ "$route_enabled" != 1 ]; then
@@ -100,7 +118,13 @@ restart_pending_route() {
     if [ -n "$expected" ]; then
         receipt=$(/usr/bin/resproxyd route-apply-status "$expected") || return 1
         case "$(printf '%s\n' "$receipt" | jsonfilter -e '@.status')" in
-            applied|disabled|superseded) return 0 ;;
+            applied|superseded) return 0 ;;
+            disabled)
+                local enabled route_enabled
+                load_enable_flags && [ "$enabled" = 0 ] || return 1
+                stop
+                return "$?"
+                ;;
             failed) return 5 ;;
             pending) ;;
             *) return 1 ;;
@@ -139,7 +163,14 @@ reload_service() {
             fi
             restart_pending_route "$expected"
             ;;
-        *) logger -t resproxy 'configuration reload failed; retry Apply'; return "$result" ;;
+        *)
+            if load_enable_flags && [ "$enabled" = 0 ]; then
+                restart_pending_route "$expected"
+                return "$?"
+            fi
+            logger -t resproxy 'configuration reload failed; retry Apply'
+            return "$result"
+            ;;
     esac
 }
 
@@ -174,7 +205,11 @@ activate_package_upgrade() {
 restart() {
  local enabled route_enabled
  load_enable_flags || return 1
- if [ "$enabled" != 1 ] || [ "$route_enabled" != 1 ]; then
+ if [ "$enabled" != 1 ]; then
+  stop "$@"
+  return "$?"
+ fi
+ if [ "$route_enabled" != 1 ]; then
   stop "$@" || return 1
   start "$@"
   return $?
@@ -202,7 +237,7 @@ stop_service() {
 # rc.common calls this after requesting termination from procd. Wait until the
 # daemon exits, so its deferred cleanup cannot race an independent restoration.
 service_stopped() {
- local waited=0 pid alive
+ local waited=0 pid alive=0 result=0
  while [ "$waited" -lt 95 ]; do
   alive=0
   for pid in $resproxy_stopping_pid; do
@@ -211,13 +246,19 @@ service_stopped() {
   [ "$alive" = 1 ] || break
   waited=$((waited+1)); sleep 1
  done
- rm -f /var/run/resproxy/crash-attempt.json /var/run/resproxy/crash-fallback.active
- /usr/bin/resproxyd dns-restore || logger -t resproxy 'DNS handoff restore failed after stop'
- if [ "${RESPROXY_KEEP_CAPTURE:-0}" = 1 ]; then
-  # Reassert after all old startup/cleanup work has finished.
-  /usr/bin/resproxyd capture-reassert || return 1
- else
-  /usr/bin/resproxyd capture-release || return 1
+ if [ "$alive" = 1 ]; then
+  logger -t resproxy 'daemon did not exit; cannot release its network state'
+  return 1
  fi
- rm -f /var/run/resproxy/stopping.pid
+ rm -f /var/run/resproxy/crash-attempt.json /var/run/resproxy/crash-fallback.active
+ if [ "${RESPROXY_KEEP_CAPTURE:-0}" = 1 ]; then
+  # A successor also checks DNS restoration during startup.
+  restore_service_dns || :
+  # Reassert after all old startup/cleanup work has finished.
+  /usr/bin/resproxyd capture-reassert || result=1
+ else
+  release_service_network || result=1
+ fi
+ rm -f /var/run/resproxy/stopping.pid || result=1
+ return "$result"
 }

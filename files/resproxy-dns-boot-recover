@@ -29,6 +29,15 @@ function own(server) {
  return type(server) == 'string' && match(server, /^127\.0\.0\.1#([0-9]{4,5})$/) && +split(server, '#')[1] >= 1024 && +split(server, '#')[1] <= 65535;
 }
 function values(value) { return type(value) == 'array' ? value : value == null ? [] : split(value, /[ \t]+/); }
+function servesLAN(c, name, device) {
+ if (c.get('dhcp', name, 'port') == '0') return false;
+ let excluded = values(c.get('dhcp', name, 'notinterface'));
+ let allowed = values(c.get('dhcp', name, 'interface'));
+ for (let iface in ['lan', device, '*']) if (index(excluded, iface) >= 0) return false;
+ if (!length(allowed)) return !length(values(c.get('dhcp', name, 'listen_address')));
+ for (let iface in ['lan', device, '*']) if (index(allowed, iface) >= 0) return true;
+ return false;
+}
 let c = cursor();
 c.load('dhcp');
 let state = marker('dnsmasq-handoff.json');
@@ -46,8 +55,9 @@ if (length(saved) > 32) die('Too many DNS recovery sections');
 // Validate the whole marker before touching UCI.
 for (let item in saved ?? []) {
  if (!match(item.section ?? '', /^[A-Za-z0-9_]{1,64}$/) || !own(item.server)) die('Invalid DNS recovery reference');
- for (let server in item.removed_defaults ?? [])
-  if (type(server) != 'string' || length(server) > 2048 || match(server, /[[:cntrl:][:space:]]/)) die('Invalid DNS recovery server');
+ for (let group in [item.removed_defaults ?? [], item.added_conditionals ?? []])
+  for (let server in group)
+   if (type(server) != 'string' || length(server) > 2048 || match(server, /[[:cntrl:][:space:]]/)) die('Invalid DNS recovery server');
 }
 let changed = false;
 for (let name in sections) {
@@ -61,9 +71,14 @@ for (let name in sections) {
   let port = +(c.get('resproxy', 'main', 'dns_port') ?? '1053');
   if (port < 1024 || port > 65535) die('Invalid DNS recovery port');
   target = '127.0.0.1#' + port;
+  if (index(servers, target) < 0) continue;
+  c.load('network');
+  let device = c.get('network', 'lan', 'device');
+  if (!device) die('Cannot determine LAN device for DNS recovery');
+  if (!servesLAN(c, name, device)) continue;
  }
  if (!target || (!item && index(servers, target) < 0)) continue;
- let restored = filter(servers, server => server != target);
+ let restored = filter(servers, server => server != target && index(item?.added_conditionals ?? [], server) < 0);
  for (let server in item?.removed_defaults ?? []) if (server != target && index(restored, server) < 0) push(restored, server);
  if (length(restored)) c.set('dhcp', name, 'server', restored); else c.delete('dhcp', name, 'server');
  if (c.get('dhcp', name, 'noresolv') == '1') {

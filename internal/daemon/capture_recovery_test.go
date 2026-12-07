@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -93,6 +94,38 @@ func TestBootstrapDoesNotCaptureAnUnconfiguredRouter(t *testing.T) {
 	}
 	if _, err := os.Stat(captureRecoveryPath(paths)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("unfinished setup created a blocking guard", err)
+	}
+}
+
+func TestFirstCaptureAdmissionFailureLeavesWANAndDNSAlone(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("controller locking and capture admission require Linux")
+	}
+	t.Setenv("PATH", t.TempDir()) // Fail the installed helper's UCI inspection, if present.
+	for _, entry := range []string{"bootstrap", "run", "crash-fallback"} {
+		t.Run(entry, func(t *testing.T) {
+			paths := Paths{DataRoot: t.TempDir(), RunRoot: t.TempDir()}
+			config := captureInputFixture()
+			// A real router may have initialized an empty include on installation.
+			if err := os.WriteFile(filepath.Join(paths.RunRoot, "firewall.nft"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			switch entry {
+			case "bootstrap":
+				err = BootstrapCapture(t.Context(), config, paths)
+			case "run":
+				err = Run(t.Context(), config, paths)
+			case "crash-fallback":
+				err = applyCrashFallback(config, paths)
+			}
+			if err == nil || !strings.Contains(err.Error(), "flow offloading check") {
+				t.Fatalf("capture did not report the failed admission: %v", err)
+			}
+			if _, err := os.Stat(captureRecoveryPath(paths)); !errors.Is(err, os.ErrNotExist) || startupNetworkOwned(paths) {
+				t.Fatal("first refusal published a recovery contract, touched routing, or claimed DNS")
+			}
+		})
 	}
 }
 

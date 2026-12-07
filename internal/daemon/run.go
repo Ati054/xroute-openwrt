@@ -87,8 +87,9 @@ func Run(ctx context.Context, config settings.Config, paths Paths) (runErr error
 	const startupBudget = 120 * time.Second
 	startupTimer := time.AfterFunc(startupBudget, func() { cancelCause(errors.New("service startup exceeded its deadline")) })
 	defer startupTimer.Stop()
+	recoverCapture := true
 	defer func() {
-		if config.RouteEnabled {
+		if config.RouteEnabled && recoverCapture {
 			if parentCtx.Err() != nil && !plannedStop(paths) {
 				runErr = errors.Join(runErr, parentCtx.Err())
 			}
@@ -138,12 +139,21 @@ func Run(ctx context.Context, config settings.Config, paths Paths) (runErr error
 	if config.RouteEnabled {
 		// The first valid setup needs a recovery contract before capture. Keep
 		// an existing acknowledged contract until this attempt is fully ready.
-		if _, err := ReadCaptureRecovery(paths); errors.Is(err, os.ErrNotExist) {
+		_, readErr := ReadCaptureRecovery(paths)
+		initial := errors.Is(readErr, os.ErrNotExist)
+		if readErr != nil && !initial {
+			return fmt.Errorf("read recovery policy: %w", readErr)
+		}
+		if err := checkCaptureFlowOffload(ctx); err != nil {
+			// A refused first activation has no LAN or DNS state to roll back.
+			// Existing installations still recover their acknowledged policy.
+			recoverCapture = !initial || startupNetworkOwned(paths)
+			return err
+		}
+		if initial {
 			if err := saveCaptureRecovery(paths, config); err != nil {
 				return fmt.Errorf("save initial recovery policy: %w", err)
 			}
-		} else if err != nil {
-			return fmt.Errorf("read recovery policy: %w", err)
 		}
 		if err := requireCaptureCompatibility(ctx); err != nil {
 			return err
@@ -570,6 +580,7 @@ func Run(ctx context.Context, config settings.Config, paths Paths) (runErr error
 	defer os.Remove(dnsInteropPath(paths))
 	updatesReady := make(chan struct{})
 	control := newSubscriptionControl(config)
+	control.checkCaptureAdmission = checkCaptureFlowOffload
 	control.recoveryMode = paths.recoveringConfiguration
 	control.onFatal = cancelCause
 	control.readApplyConfig = func(ctx context.Context) (settings.Config, settings.RouteApplyRevision, error) {

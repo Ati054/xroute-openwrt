@@ -233,7 +233,7 @@ github_check
     reaper = source[source.index("worker_start_time() {"):source.index("installed_field() {")] + reap
     reaper += r'''
 set -eu
-state=$1; busy=$state/busy; remote_phase=$state/remote-phase
+state=$1; busy=$state/busy; remote_phase=$state/remote-phase; phase=$state/phase
 write_phase() { printf '%s\n' "$1" > "$state/phase"; }
 reap_dead_worker
 '''
@@ -252,7 +252,8 @@ reap_dead_worker
 
     helper = work / "worker-handoff.sh"
     status = source.split('\n status)\n', 1)[1].split('\n\t\t;;', 1)[0]
-    helper.write_text("set -eu\n" + functions + reap + r'''
+    native_install = source[source.index("native_install() {"):source.index("\ninstall() {")]
+    helper.write_text("set -eu\n" + functions + native_install + reap + r'''
 state=$1; busy=$state/busy; remote_phase=$state/remote-phase; phase=$state/phase
 package_format=apk
 installed_field() { printf '1.0-r0\n'; }
@@ -273,10 +274,19 @@ retry)
  test ! -e "$payload"
  release_lock
  ;;
-spawn)
+spawn|native-spawn)
  claim_update
- /bin/sh "$0" "$state" worker </dev/null >/dev/null 2>&1 &
+ task=worker
+ [ "$2" != native-spawn ] || task=native-worker
+ /bin/sh "$0" "$state" "$task" </dev/null >/dev/null 2>&1 &
  exec 9>&-
+ ;;
+native-worker)
+ register_worker
+ write_phase installing
+ archive_version=1.0-r0
+ native_install /bin/sh "$state/manager.sh" "$state"
+ release_lock
  ;;
 worker)
  : > "$state/child-started"
@@ -297,6 +307,43 @@ esac
 
     def worker_status(path):
         return run("sh", helper, path, "status").stdout.splitlines()
+
+    for package_success in (True, False):
+        state = work / ("orphan-committed" if package_success else "orphan-refused")
+        state.mkdir()
+        (state / "manager.sh").write_text(r'''
+set -eu
+test ! -e /proc/$$/fd/8
+sleep 30 </dev/null >/dev/null 2>&1 &
+echo "$!" > "$1/hook-child"
+echo "$$" > "$1/native-pid"
+while [ ! -f "$1/finish" ]; do sleep .02; done
+test -f "$1/success"
+''')
+        if package_success:
+            (state / "success").touch()
+        run("sh", helper, state, "native-spawn")
+        try:
+            wait_for((state / "native-pid").is_file)
+            os.kill(int((state / "worker.pid").read_text()), 9)
+            wait_for(lambda: not (Path("/proc") / (state / "worker.pid").read_text().strip() / "exe").exists())
+            assert "busy=yes" in worker_status(state)
+            blocked = subprocess.run(["sh", helper, state, "retry"], capture_output=True)
+            assert blocked.returncode and b"Another update is in progress" in blocked.stderr
+            (state / "finish").touch()
+            wait_for(lambda: "busy=no" in worker_status(state))
+            assert (state / "phase").read_text() == "failed\n"
+            assert (state / "version").exists() == package_success
+            message = (state / "install.log").read_text()
+            assert ("retry activation" if package_success else "retry the update") in message
+        finally:
+            (state / "finish").touch()
+            if (state / "hook-child").is_file():
+                try:
+                    os.kill(int((state / "hook-child").read_text()), 15)
+                except ProcessLookupError:
+                    pass
+    print("Native transaction survived worker loss and released its lock while package-hook children were still alive")
 
     state = work / "interrupted-launcher"
     crashed = subprocess.run(["sh", helper, state, "launch-crash"], capture_output=True)

@@ -40,18 +40,19 @@ type subscriptionControl struct {
 	routeApplyReady func() bool
 	wakeRouteApply  func(string)
 	// Guarded by applyMu, including status queries and initial readiness.
-	routeApplied        settings.RouteApplyRevision
-	routeRejected       settings.RouteApplyRevision
-	routeApplyUncertain bool
-	applyReload         func(context.Context, settings.Config, settings.Config) error
-	applyDerivedGraph   func(context.Context, settings.Config, *settings.Config) (bool, error)
-	restoreCapture      func(context.Context, settings.Config) error
-	preparePool         func([]catalog.Node, []settings.Policy) (*agentport.PreparedPool, error)
-	onApplied           func()
-	beforeApply         func(context.Context) error
-	persistApplied      func(settings.Config) error
-	onFatal             func(error)
-	recoveryMode        bool
+	routeApplied          settings.RouteApplyRevision
+	routeRejected         settings.RouteApplyRevision
+	routeApplyUncertain   bool
+	applyReload           func(context.Context, settings.Config, settings.Config) error
+	applyDerivedGraph     func(context.Context, settings.Config, *settings.Config) (bool, error)
+	restoreCapture        func(context.Context, settings.Config) error
+	preparePool           func([]catalog.Node, []settings.Policy) (*agentport.PreparedPool, error)
+	onApplied             func()
+	beforeApply           func(context.Context) error
+	checkCaptureAdmission func(context.Context) error
+	persistApplied        func(settings.Config) error
+	onFatal               func(error)
+	recoveryMode          bool
 }
 
 var errManualRefreshPending = errors.New("automatic refresh deferred for interactive work")
@@ -224,6 +225,24 @@ func (c *subscriptionControl) handle(request reloadRequest) (reloadResult, bool)
 	if expectedRevision && !revision.Known() && err == nil {
 		return reloadResult{Status: "error", Error: "routing apply revision unavailable"}, true
 	}
+	if revision.Disabled {
+		// Stopping must still work when an unrelated route, VPN or DNS setting
+		// is invalid. The init script rechecks the current flags before stopping.
+		return reloadResult{Status: "restart"}, true
+	}
+	if c.checkCaptureAdmission != nil && candidate.Enabled && candidate.RouteEnabled &&
+		(err == nil || errors.Is(err, ErrRestartRequired)) {
+		if blocked := c.checkCaptureAdmission(request.ctx); blocked != nil {
+			if validRouteApplyID(revision.ID) && !revision.Same(c.routeApplied) {
+				c.routeRejected = revision
+				if c.wakeRouteApply != nil {
+					c.wakeRouteApply(revision.ID)
+				}
+			}
+			log.Printf("resproxy: %v", blocked)
+			return reloadResult{Status: "rejected", Error: blocked.Error()}, true
+		}
+	}
 	if errors.Is(err, ErrRestartRequired) {
 		return reloadResult{Status: "restart"}, true
 	}
@@ -242,14 +261,15 @@ func (c *subscriptionControl) handle(request reloadRequest) (reloadResult, bool)
 	if expectedRevision {
 		request.ctx = context.WithValue(request.ctx, expectedRouteRevision{}, revision)
 	}
-	// The procd event can follow an explicit Apply for the same revision. For
-	// an untagged request also compare settings read outside resproxy UCI,
-	// such as the LAN interface, before reusing the existing acknowledgement.
-	if expectedRevision && revision.Same(c.routeApplied) &&
-		(request.routeApplyID != "" || reflect.DeepEqual(c.snapshot(), candidate)) &&
+	// Raw UCI revisions can differ while the effective configuration stays
+	// identical. Reuse an acknowledged runtime without renewing health work
+	// or writing the recovery snapshot. For untagged requests also compare
+	// settings outside resproxy UCI, such as the LAN interface.
+	if expectedRevision && c.routeApplied.Known() && !c.routeApplyUncertain && !revision.Same(c.routeRejected) &&
+		(request.routeApplyID != "" && revision.Same(c.routeApplied) || reflect.DeepEqual(c.snapshot(), candidate)) &&
 		c.routeApplyReady != nil && c.routeApplyReady() {
-		if request.routeApplyID == "" && c.wakeRouteApply != nil && validRouteApplyID(revision.ID) {
-			c.wakeRouteApply(revision.ID)
+		if request.routeApplyID == "" || !revision.Same(c.routeApplied) {
+			c.recordRouteApply(revision, false)
 		}
 		return reloadResult{Status: "applied"}, true
 	}

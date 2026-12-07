@@ -1,14 +1,13 @@
 package dnsproxy
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
-	"strings"
+	"sync"
 	"time"
 )
 
@@ -61,51 +60,132 @@ func bootstrapDirectEndpoint(ctx context.Context, raw string, tcpPreferred *dnsT
 	if err != nil {
 		return "", err
 	}
-	query := directProbeQuery()
 	address, port, err := net.SplitHostPort(endpoint.Address)
 	if err != nil {
 		return "", err
 	}
-	if _, err := netip.ParseAddr(address); err != nil {
-		lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		// /etc/resolv.conf on OpenWrt can point straight at the WAN DHCP
-		// resolver even while dnsmasq and https-dns-proxy work correctly.
-		// Resolve through the still-running local service before handoff.
-		resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, "127.0.0.1:53")
-		}}
-		ips, lookupErr := resolver.LookupNetIP(lookupCtx, "ip4", address)
-		cancel()
-		if lookupErr != nil || len(ips) == 0 {
-			if lookupErr == nil {
-				lookupErr = errors.New("no IPv4 address")
-			}
-			return "", fmt.Errorf("resolve direct DNS endpoint %s through router DNS: %w", address, lookupErr)
+	// /etc/resolv.conf can point straight at the ISP. Use the existing router
+	// DNS before handoff, even when the new resolver only has an AAAA record.
+	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, "127.0.0.1:53")
+	}}
+	return probeDirectHost(ctx, resolver, address, func(attempt context.Context, ip netip.Addr) error {
+		pinned := endpoint
+		pinned.Address = net.JoinHostPort(ip.String(), port)
+		var preference dnsTransportPreference
+		err := probeDirectEndpoint(attempt, pinned, &preference)
+		// Only automatic plain DNS (a numeric endpoint) records a transport.
+		if err == nil && tcpPreferred != nil && preference.Known() {
+			tcpPreferred.remember(preference.Load(), preference.latency())
 		}
-		address = ips[0].String()
+		return err
+	})
+}
+
+func probeDirectHost(ctx context.Context, resolver *net.Resolver, host string, probe func(context.Context, netip.Addr) error) (string, error) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return probeDirectAddresses(ctx, []netip.Addr{ip}, probe)
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
+	ctx, stop := context.WithCancel(ctx)
+	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	var workers sync.WaitGroup
+	defer func() { stop(); cancel(); workers.Wait() }()
+	type result struct {
+		ip  string
+		err error
+	}
+	results := make(chan result, 2)
+	var first sync.Once
+	var deadline time.Time
+	firstFailed := make(chan struct{})
+	for _, family := range []string{"ip4", "ip6"} {
+		workers.Go(func() {
+			addresses, err := resolver.LookupNetIP(lookupCtx, family, host)
+			if err != nil || len(addresses) == 0 {
+				if err == nil {
+					err = errors.New("no IP address")
+				}
+				results <- result{err: fmt.Errorf("resolve direct DNS endpoint %s through router DNS (%s): %w", host, family, err)}
+				return
+			}
+			lead := false
+			first.Do(func() { lead = true; deadline = time.Now().Add(6 * time.Second) })
+			attempt, end := context.WithDeadline(ctx, deadline)
+			defer end()
+			if !lead {
+				// Start promptly if the first family failed. A working endpoint
+				// ordinarily completes before we need the other connection.
+				timer := time.NewTimer(wanTransportSecondFamilyWait)
+				defer timer.Stop()
+				select {
+				case <-firstFailed:
+				case <-timer.C:
+				case <-attempt.Done():
+					results <- result{err: attempt.Err()}
+					return
+				}
+			}
+			ip, err := probeDirectAddresses(attempt, addresses, probe)
+			if lead && err != nil {
+				close(firstFailed)
+			}
+			results <- result{ip, err}
+		})
+	}
+	var failures []error
+	for range 2 {
+		got := <-results
+		if got.err == nil {
+			return got.ip, nil
+		}
+		failures = append(failures, got.err)
+	}
+	return "", errors.Join(failures...)
+}
+
+// Keep one total probe budget. A stalled address must leave time for the
+// other A/AAAA records; a successful first address needs no further probes.
+func probeDirectAddresses(ctx context.Context, addresses []netip.Addr, probe func(context.Context, netip.Addr) error) (string, error) {
+	ctx, stop := context.WithTimeout(ctx, 6*time.Second)
+	defer stop()
+	deadline, _ := ctx.Deadline()
+	var lastErr error
+	for index, address := range addresses {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		address = address.Unmap()
+		attempt, cancel := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(addresses)-index))
+		lastErr = probe(attempt, address)
+		cancel()
+		if lastErr == nil {
+			return address.String(), nil
+		}
+	}
+	return "", fmt.Errorf("direct DNS WAN preflight: %w", lastErr)
+}
+
+func probeDirectEndpoint(ctx context.Context, endpoint Endpoint, tcpPreferred *dnsTransportPreference) error {
+	query := directProbeQuery()
 	var response []byte
+	var err error
 	if endpoint.Protocol == "doh" {
 		transport := &http.Transport{ForceAttemptHTTP2: true,
 			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(address, port))
+				return (&net.Dialer{}).DialContext(ctx, network, endpoint.Address)
 			}}
 		defer transport.CloseIdleConnections()
-		response, err = exchangeDoH(probeCtx, &http.Client{Transport: transport, Timeout: 6 * time.Second}, raw, query)
+		response, err = exchangeDoH(ctx, &http.Client{Transport: transport}, endpoint.URL, query)
 	} else if endpoint.Protocol == "dns" {
-		response, err = exchangeAutomaticDNS(probeCtx, endpoint, query, tcpPreferred)
+		response, err = exchangeAutomaticDNS(ctx, endpoint, query, tcpPreferred)
 	} else {
-		endpoint.Address = net.JoinHostPort(address, port)
-		response, err = exchangeWire(probeCtx, endpoint, query, true, 0)
+		response, err = exchangeWire(ctx, endpoint, query, true, 0)
 	}
 	if err != nil {
-		return "", fmt.Errorf("direct DNS WAN preflight: %w", err)
+		return err
 	}
-	if len(response) < 12 || !bytes.Equal(response[:2], query[:2]) || response[2]&0x80 == 0 ||
-		response[3]&0x0f != 0 {
-		return "", errors.New("direct DNS WAN preflight returned no valid answer")
+	if !matchingQuestion(query, response) || response[3]&0x0f != 0 {
+		return errors.New("resolver returned no valid answer")
 	}
-	return strings.Trim(address, "[]"), nil
+	return nil
 }

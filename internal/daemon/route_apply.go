@@ -2,11 +2,11 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -171,19 +171,32 @@ func stoppedRouteCapture(ctx context.Context, paths Paths) bool {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false
 	}
-	body, err := exec.CommandContext(ctx, "nft", "list", "tables").Output()
-	return err == nil && routeCaptureTablesAbsent(string(body))
-}
-
-func routeCaptureTablesAbsent(body string) bool {
-	for _, line := range strings.Split(body, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 3 && fields[0] == "table" &&
-			(fields[1] == "ip" && fields[2] == "resproxy" || fields[1] == "ip6" && fields[2] == "resproxy6") {
-			return false
+	return withCaptureLifecycle(ctx, paths, func() error {
+		if startupNetworkOwned(paths) {
+			return errors.New("XRoute network cleanup is pending")
 		}
-	}
-	return true
+		body, err := exec.CommandContext(ctx, "/bin/ubus", "-S", "call", "service", "list", `{"name":"resproxy"}`).Output()
+		if err != nil {
+			return err
+		}
+		var services map[string]struct {
+			Instances map[string]json.RawMessage `json:"instances"`
+		}
+		if err := json.Unmarshal(body, &services); err != nil {
+			return err
+		}
+		if len(services["resproxy"].Instances) != 0 {
+			return errors.New("XRoute still has a supervised instance")
+		}
+		orphan, err := orphanedDNSMasqState(systemDNSMasqOpsWithContext(ctx))
+		if err != nil {
+			return err
+		}
+		if len(orphan.Sections) != 0 {
+			return errors.New("XRoute DNS cleanup is pending")
+		}
+		return exec.CommandContext(ctx, "/usr/libexec/resproxy-firewall", "verify-released").Run()
+	}) == nil
 }
 
 func pendingRouteApply(expectedID string, current settings.RouteApplyRevision) RouteApplyReceipt {

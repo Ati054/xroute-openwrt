@@ -4,7 +4,63 @@
 set -eu
 umask 077
 
+check_flow_offload() {
+	local config tables
+	if ! config="$(uci -q show firewall)"; then
+		echo 'Cannot inspect OpenWrt firewall configuration.' >&2
+		return 1
+	fi
+	if ! tables="$(nft -j list flowtables)"; then
+		echo 'Cannot inspect active nftables flow offloading.' >&2
+		return 1
+	fi
+	if printf '%s\n' "$config" | grep -Eq "^firewall\.[^.]+\.flow_offloading='(1|on|true|yes)'$" ||
+		printf '%s\n' "$tables" | grep -Eq '"flowtable"[[:space:]]*:'; then
+		echo 'Flow offloading is incompatible with XRoute LAN capture. Disable it in OpenWrt and apply the firewall settings before enabling XRoute routing.' >&2
+		return 1
+	fi
+}
+
+policy_routes_released() {
+	local family listed
+	for family in -4 -6; do
+		listed="$(ip "$family" -N rule show)" || return 1
+		if printf '%s\n' "$listed" | grep -Eq '^1055[23]:.*fwmark 0x5253(/0xffffffff)? .*lookup 20253( |$)'; then
+			return 1
+		fi
+		listed="$(ip "$family" -N -o route show table all type local)" || return 1
+		if printf '%s\n' "$listed" | grep -Eq '^local (default|0\.0\.0\.0/0|::/0) dev lo table 20253( |$)'; then
+			return 1
+		fi
+	done
+	return 0
+}
+
 action="${1:-}"
+if [ "$action" = check-offload ]; then
+	check_flow_offload
+	exit $?
+fi
+
+if [ "$action" = verify-released ]; then
+	exec 9>/var/run/resproxy-firewall.lock
+	flock -x 9
+	exec 8>/var/run/fw4.lock
+	flock -x 8
+	[ ! -s /var/run/resproxy/firewall.nft ] || exit 1
+	existing_tables="$(nft list tables)" || exit 1
+	if printf '%s\n' "$existing_tables" | grep -Eq '^table (ip resproxy|ip6 resproxy6)$'; then
+		exit 1
+	fi
+	if printf '%s\n' "$existing_tables" | grep -Fxq 'table inet fw4'; then
+		input_rules="$(nft -n -s -t -a list chain inet fw4 input)" || exit 1
+		if printf '%s\n' "$input_rules" | grep -Fq 'comment "sb-gateway: TProxy delivery"'; then
+			exit 1
+		fi
+	fi
+	policy_routes_released
+	exit "$?"
+fi
 operation="$action"
 interface="${2:-}"
 port="${3:-}"
@@ -44,7 +100,7 @@ esac
 temporary="$(mktemp /var/run/resproxy/.firewall-new.XXXXXX)"
 backup="$(mktemp /var/run/resproxy/.firewall-old.XXXXXX)"
 batch="$(mktemp /var/run/resproxy/.firewall-batch.XXXXXX)"
-trap 'rm -f "$temporary" "$backup" "$batch"' EXIT
+trap 'rm -f "$temporary" "$temporary.fw4" "$backup" "$batch"' EXIT
 cp -p "$rules" "$backup"
 
 if [ "$action" = restore ] || [ "$action" = recovery ] || [ "$action" = bootstrap ] || [ "$action" = transition ]; then
@@ -88,14 +144,23 @@ fi
 exec 8>/var/run/fw4.lock
 flock -x 8
 
-include_path="$temporary"
-if [ "$action" = apply ] && [ "$operation" != restore ]; then
-	# At startup validate that a full fw4 reload can consume our include.
-	mv "$temporary" "$rules"
-	include_path="$rules"
-	if ! fw4 check; then
-		mv "$backup" "$rules"
-		exit 1
+pending="$temporary"
+if [ "$action" = apply ]; then
+	# Check at the installation boundary under the same lock used by fw4.
+	check_flow_offload
+	# fw4 rebuilds its input chain on reload. Publish the delivery accept and
+	# private tables in one snapshot only while TProxy capture is active.
+	delivery='insert rule inet fw4 input meta mark 0x5253 meta l4proto { tcp, udp } socket transparent 1 counter accept comment "sb-gateway: TProxy delivery"'
+	pending="$temporary.fw4"
+	{ cat "$temporary"; printf '%s\n' "$delivery"; } > "$pending"
+	if [ "$operation" != restore ]; then
+		# At startup validate that a full fw4 reload can consume our include.
+		mv "$pending" "$rules"
+		pending=
+		if ! fw4 check; then
+			mv "$backup" "$rules"
+			exit 1
+		fi
 	fi
 fi
 
@@ -166,7 +231,7 @@ if printf '%s\n' "$existing_tables" | grep -Fxq 'table inet fw4'; then
 	fi
 	if [ "$action" = apply ]; then
 		if ! printf '%s\n' "$input_rules" | grep -Fq 'comment "sb-gateway: TProxy delivery"'; then
-			printf '%s\n' 'insert rule inet fw4 input meta mark 0x5253 meta l4proto { tcp, udp } socket transparent 1 counter accept comment "sb-gateway: TProxy delivery"' >> "$batch"
+			printf '%s\n' "$delivery" >> "$batch"
 		fi
 	else
 		# Only remove our tagged rules, leaving the user's input policy untouched.
@@ -183,15 +248,15 @@ if printf '%s\n' "$existing_tables" | grep -Fxq 'table ip6 resproxy6'; then
 	printf 'delete table ip6 resproxy6\n' >> "$batch"
 fi
 if [ "$action" != remove ]; then
-	printf 'include "%s"\n' "$include_path" >> "$batch"
+	printf 'include "%s"\n' "$temporary" >> "$batch"
 fi
 if ! nft -c -f "$batch" || ! nft -f "$batch"; then
 	mv "$backup" "$rules"
 	rollback_policy_routes
 	exit 1
 fi
-if [ "$include_path" = "$temporary" ]; then
-	mv "$temporary" "$rules"
+if [ -n "$pending" ]; then
+	mv "$pending" "$rules"
 fi
 
 if [ "$action" = apply ]; then
@@ -237,4 +302,9 @@ if [ "$action" != apply ]; then
 	done
 	ip -6 route del local ::/0 dev lo table 20253 2>/dev/null || :
 	ip -4 route del local 0.0.0.0/0 dev lo table 20253 2>/dev/null || :
+fi
+
+if [ "$action" = remove ] && ! policy_routes_released; then
+	echo 'Could not verify removal of XRoute policy routing.' >&2
+	exit 1
 fi

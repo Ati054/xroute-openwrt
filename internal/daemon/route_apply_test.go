@@ -121,6 +121,39 @@ func fixtureRouteApplyRevision(id, rule string) settings.RouteApplyRevision {
 	})
 }
 
+func TestInitReloadRejectsCaptureAdmissionBeforeGraphActivation(t *testing.T) {
+	active := settings.Config{Enabled: true, RouteEnabled: true}
+	for _, readErr := range []error{nil, ErrRestartRequired} {
+		name := "in-place"
+		if readErr != nil {
+			name = "restart"
+		}
+		t.Run(name, func(t *testing.T) {
+			controller := newSubscriptionControl(active)
+			before := fixtureRouteApplyRevision(routeApplyFirst, "old.example")
+			after := fixtureRouteApplyRevision(routeApplySecond, "new.example")
+			controller.recordRouteApply(before, true)
+			controller.readApplyConfig = func(context.Context) (settings.Config, settings.RouteApplyRevision, error) {
+				return active, after, readErr
+			}
+			blocked := errors.New("flow offloading enabled")
+			controller.checkCaptureAdmission = func(context.Context) error { return blocked }
+			controller.applyDerivedGraph = func(context.Context, settings.Config, *settings.Config) (bool, error) {
+				t.Fatal("blocked routing settings reached graph activation")
+				return false, nil
+			}
+			var awakened string
+			controller.wakeRouteApply = func(id string) { awakened = id }
+			request := reloadRequest{operation: "init-reload", routeApplyID: after.ID, ctx: t.Context()}
+			result, _ := controller.handle(request)
+			if result.Status != "rejected" || result.Error != blocked.Error() ||
+				!after.Same(controller.routeRejected) || !before.Same(controller.routeApplied) || awakened != after.ID {
+				t.Fatalf("admission reply=%+v applied=%+v rejected=%+v woken=%q", result, controller.routeApplied, controller.routeRejected, awakened)
+			}
+		})
+	}
+}
+
 func TestInitReloadRejectsInvalidDNSOnUnreferencedVPN(t *testing.T) {
 	controller := newSubscriptionControl(settings.Config{Enabled: true})
 	controller.readApplyConfig = func(ctx context.Context) (settings.Config, settings.RouteApplyRevision, error) {
@@ -152,6 +185,8 @@ func TestInitReloadRejectsInvalidDNSOnUnreferencedVPN(t *testing.T) {
 
 func TestRouteApplyReportsDefinitiveWriteFailureOnlyForExactRevision(t *testing.T) {
 	config := settings.Config{Enabled: true}
+	candidate := config
+	candidate.DNSProxyURL = "https://new.test/dns-query"
 	controller := newSubscriptionControl(config)
 	controller.routeApplyReady = func() bool { return true }
 	previous := fixtureRouteApplyRevision("", "old.test")
@@ -159,7 +194,7 @@ func TestRouteApplyReportsDefinitiveWriteFailureOnlyForExactRevision(t *testing.
 	read := func(context.Context) (settings.RouteApplyRevision, error) { return current, nil }
 	controller.recordRouteApply(previous, true)
 	controller.readApplyConfig = func(context.Context) (settings.Config, settings.RouteApplyRevision, error) {
-		return config, current, nil
+		return candidate, current, nil
 	}
 	attempts := 0
 	controller.applyDerivedGraph = func(context.Context, settings.Config, *settings.Config) (bool, error) {
@@ -248,6 +283,11 @@ func TestGuardedRouteReloadUsesLiveRevisionAndAcknowledgesNoOp(t *testing.T) {
 		}
 	}
 	current = fixtureRouteApplyRevision(routeApplyFirst, "example.net")
+	candidate := config
+	candidate.LANInterface = "br-other"
+	controller.readApplyConfig = func(context.Context) (settings.Config, settings.RouteApplyRevision, error) {
+		return candidate, current, nil
+	}
 	controller.applyDerivedGraph = func(context.Context, settings.Config, *settings.Config) (bool, error) {
 		return true, errors.New("publication outcome unknown")
 	}
@@ -255,6 +295,7 @@ func TestGuardedRouteReloadUsesLiveRevisionAndAcknowledgesNoOp(t *testing.T) {
 		t.Fatalf("uncertain publication was confirmed: %+v", result)
 	}
 	controller.applyDerivedGraph = nil
+	candidate = config
 	controller.handle(request)
 	receipt, err := controller.routeApplyStatus(t.Context(), routeApplyFirst, func(context.Context) (settings.RouteApplyRevision, error) {
 		return current, nil
@@ -301,14 +342,14 @@ func TestAutomaticRouteReloadReusesOnlyAnIdenticalReadyAcknowledgement(t *testin
 		name        string
 		ready       bool
 		changedLAN  bool
-		changedRule bool
+		newDigest   bool
 		wantWrites  int
 		wantReload  string
 		wantReceipt string
 	}{
 		{name: "duplicate procd event", ready: true, wantReload: "applied", wantReceipt: "applied"},
 		{name: "LAN settings changed outside resproxy UCI", ready: true, changedLAN: true, wantReload: "restart"},
-		{name: "revision changed under the same ID", ready: true, changedRule: true, wantWrites: 1, wantReload: "applied", wantReceipt: "applied"},
+		{name: "equivalent runtime under a different digest", ready: true, newDigest: true, wantReload: "applied", wantReceipt: "applied"},
 		{name: "controller not ready", wantWrites: 1, wantReload: "applied", wantReceipt: "pending"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -322,7 +363,7 @@ func TestAutomaticRouteReloadReusesOnlyAnIdenticalReadyAcknowledgement(t *testin
 			if test.changedLAN {
 				candidate.LANInterface = "br-home"
 			}
-			if test.changedRule {
+			if test.newDigest {
 				current = fixtureRouteApplyRevision(routeApplyFirst, "example.net")
 			}
 			controller.readApplyConfig = func(context.Context) (settings.Config, settings.RouteApplyRevision, error) {
@@ -363,23 +404,28 @@ func TestAutomaticRouteReloadReusesOnlyAnIdenticalReadyAcknowledgement(t *testin
 	}
 }
 
-func TestRouteCaptureTablesAbsent(t *testing.T) {
-	for _, body := range []string{
-		"table ip resproxy\n",
-		"table ip6 resproxy6\n",
-		"table inet fw4\n table ip6 resproxy6\n",
-	} {
-		if routeCaptureTablesAbsent(body) {
-			t.Fatalf("active capture reported absent for %q", body)
-		}
+func TestRouteApplyDisablesEvenWithAnInvalidUnrelatedSetting(t *testing.T) {
+	controller := newSubscriptionControl(settings.Config{Enabled: true, RouteEnabled: true})
+	revision := settings.SnapshotRouteApplyRevision(map[string]map[string]any{
+		"main": {"enabled": "0", "route_apply_id": routeApplySecond, "max_nodes": "invalid"},
+	})
+	controller.readApplyConfig = func(context.Context) (settings.Config, settings.RouteApplyRevision, error) {
+		return settings.Config{}, revision, errors.New("invalid max_nodes")
 	}
-	if !routeCaptureTablesAbsent("table inet fw4\n table ip resproxy_test\n") {
-		t.Fatal("unrelated capture tables prevented confirmation")
+	request := reloadRequest{operation: "init-reload", routeApplyID: routeApplyFirst, ctx: t.Context()}
+	if result, _ := controller.handle(request); result.Status != "superseded" {
+		t.Fatalf("stale revision: %+v", result)
+	}
+	request.routeApplyID = routeApplySecond
+	if result, _ := controller.handle(request); result.Status != "restart" {
+		t.Fatalf("explicit disable: %+v", result)
 	}
 }
 
 func TestRouteApplyKeepsReceiptWhenDeviceRollbackCompleted(t *testing.T) {
 	config := settings.Config{Enabled: true}
+	candidate := config
+	candidate.DNSProxyURL = "https://example.net/dns-query"
 	controller := newSubscriptionControl(config)
 	controller.routeApplyReady = func() bool { return true }
 	before := fixtureRouteApplyRevision(routeApplyFirst, "example.com")
@@ -387,7 +433,7 @@ func TestRouteApplyKeepsReceiptWhenDeviceRollbackCompleted(t *testing.T) {
 	current := after
 	controller.recordRouteApply(before, true)
 	controller.readApplyConfig = func(context.Context) (settings.Config, settings.RouteApplyRevision, error) {
-		return config, current, nil
+		return candidate, current, nil
 	}
 	controller.applyDerivedGraph = func(context.Context, settings.Config, *settings.Config) (bool, error) {
 		return true, &routeApplyPreviousVerified{err: errors.New("candidate files could not be published")}

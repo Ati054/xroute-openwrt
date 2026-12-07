@@ -49,6 +49,15 @@ func saveCaptureRecovery(paths Paths, config settings.Config) error {
 	return writeNetworkRecovery(paths, networkRecovery{Version: 1, Capture: input})
 }
 
+// Recovery may reapply an existing policy while fw4 is changing. Creating
+// the first contract claims the LAN and requires ordinary capture admission.
+func admitFirstCaptureRecovery(ctx context.Context, paths Paths, config settings.Config) error {
+	if err := checkCaptureFlowOffload(ctx); err != nil {
+		return err
+	}
+	return saveCaptureRecovery(paths, config)
+}
+
 func writeNetworkRecovery(paths Paths, state networkRecovery) error {
 	return writeNetworkRecoverySynced(paths, state, syncMarkerDirectory)
 }
@@ -214,7 +223,7 @@ func installCaptureGuard(ctx context.Context, config settings.Config, paths Path
 		if !captureIntent(config) {
 			return nil
 		}
-		if err := saveCaptureRecovery(paths, config); err != nil {
+		if err := admitFirstCaptureRecovery(ctx, paths, config); err != nil {
 			return err
 		}
 		input, err = ReadCaptureRecovery(paths)

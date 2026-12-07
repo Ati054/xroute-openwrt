@@ -181,7 +181,7 @@ func applyCrashFallback(config settings.Config, paths Paths) error {
 	defer cancel()
 	if err := withCaptureLifecycle(ctx, paths, func() error {
 		if _, err := ReadCaptureRecovery(paths); errors.Is(err, os.ErrNotExist) {
-			if err := saveCaptureRecovery(paths, config); err != nil {
+			if err := admitFirstCaptureRecovery(ctx, paths, config); err != nil {
 				return err
 			}
 		} else if err != nil {

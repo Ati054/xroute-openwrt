@@ -3,7 +3,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=xroute-openwrt
-PKG_VERSION:=0.1.38
+PKG_VERSION:=0.1.43
 PKG_RELEASE:=
 ifeq ($(CONFIG_USE_APK),)
   PKG_RELEASE:=1

@@ -2,8 +2,45 @@ package settings
 
 import (
 	"context"
+	"reflect"
 	"testing"
 )
+
+func TestExplicitProxyFailureUsesTheSameRuntimeSettingsAsEquivalentDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name, inherited, ruleOverride, explicit string
+		wantEqual                               bool
+	}{
+		{name: "implicit block", explicit: "block", wantEqual: true},
+		{name: "inherited WAN", inherited: "wan", explicit: "wan", wantEqual: true},
+		{name: "revoke rule WAN override", ruleOverride: "wan", explicit: "block"},
+		{name: "change permission", explicit: "wan"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := map[string]string{
+				"resproxy.@rule[0].id":                  "video",
+				"resproxy.@rule[0].action":              "proxy",
+				"resproxy.@rule[0].domains":             "video.example",
+				"resproxy.@rule[0].proxy_outage_action": tc.inherited,
+				"resproxy.@rule[0].outage_action":       tc.ruleOverride,
+				"resproxy.@policy[0].id":                "device",
+				"resproxy.@policy[0].rule_refs":         "video",
+			}
+			before, err := ReadUCI(t.Context(), fake(values))
+			if err != nil {
+				t.Fatal(err)
+			}
+			values["resproxy.@policy[0].proxy_failure"] = tc.explicit
+			after, err := ReadUCI(t.Context(), fake(values))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reflect.DeepEqual(before, after) != tc.wantEqual {
+				t.Fatalf("runtime equality differs from the effective outage policy: before %+v, after %+v", before.Base.Policies[0], after.Base.Policies[0])
+			}
+		})
+	}
+}
 
 func TestDatabaseOutageIndependentOfCardAction(t *testing.T) {
 	for _, action := range []string{"direct", "proxy"} {
